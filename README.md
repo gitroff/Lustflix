@@ -1,0 +1,39 @@
+# Lustflix
+
+A Telegram-only catalog for your own channel media. Node.js 22.13+ and built-in SQLite; no MTProto, API ID, API hash, or npm dependencies.
+
+## Start
+
+Copy `.env.example` to `.env`, configure `BOT_TOKEN` and `OWNER_ID`, then run:
+
+```sh
+npm start
+```
+
+Run `npm test` for database tests. Use one process per bot token.
+
+## Configure in Telegram
+
+1. Add your bot as an administrator to the archive, a separate private dump channel, and a separate private backup channel. Give it permission to post, pin/edit and delete messages where applicable.
+2. Send `/setdump` and forward a post from the dump channel (or send its channel ID).
+3. Send `/setbackup` and forward a post from the backup channel.
+4. Send `/index` and forward the latest archive post. Choose **Index All** or **Index New** where available. A custom range can be entered as `-1001234567890 1 5000`.
+5. Use `/admin` for progress, pause, resume, stop and backup. Use `/addchannel` for live ingestion without a historical job.
+
+The historical worker uses individual Bot API forwardMessage calls to read media metadata into the dump channel; it does not download videos. The source must be forwardable. Pairing requires matching normalized captions and a maximum six-message gap; unmatched posts remain in the database. Forwarded dump posts remain in the dump channel. Jobs checkpoint each scanned message and pause on recoverable errors; resume manually after restarting. Progress is refreshed manually. Video identity uses Telegram file_unique_id.
+
+## Catalog
+
+`/start`, `/browse`, `/latest`, `/search [keywords]`, `/random`. Catalog cards edit the same media message on navigation, and Get Video copies the original archive post. Search uses SQLite FTS5. Admin controls are owner-only.
+
+## Backup
+
+The bot creates consistent SQLite snapshots every six hours or via `/backup`. It uploads and pins the snapshot in the backup channel, with best-effort retention of three recent snapshots. To recover after a full disk loss, set the optional `BACKUP_CHAT_ID` in the environment; the bot checks the pinned backup before creating a new database. For an intentional restore, stop the bot, move the entire data directory aside, set BACKUP_CHAT_ID and restart. The backup channel must be dedicated to this bot's backup pins. Snapshots above 19 MiB are rejected because the standard Bot API has a download size limit. Do not remove a working data directory without a verified backup.
+
+## Notes
+
+- Live indexing is enabled for configured archive channels.
+- Separate video and image posts must have matching captions.
+- Catalog sessions are in-memory and expire when the process restarts.
+- Use a persistent volume for `DATA_DIR` when available.
+- Telegram integration needs a live bot token and channels to verify.
