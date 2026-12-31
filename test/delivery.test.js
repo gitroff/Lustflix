@@ -23,18 +23,32 @@ test('thumbnail cache uses bot identity, not main bot file IDs',async()=>{
  assert.equal(calls,2);
  a.clear(row);assert.equal(await a.get(row),'photo-1');assert.equal(calls,3);d.db.close();
 });
-test('invalid replacement leaves current service and stored token unchanged; valid replacement stops it',async()=>{
+test('multiple bots run together and replacing one leaves the other active',async()=>{
  const d=openDb(':memory:'),events=[];
- const prepare=async({token})=>{if(token==='invalid')throw Error('Invalid');return {me:{id:token===tokenA?1:2,username:token===tokenA?'one_bot':'two_bot'},api:{}};};
+ const tokenC='99999:'+ 'C'.repeat(25);
+ const prepare=async({token})=>{if(token==='invalid')throw Error('Invalid');return {me:{id:token.split(':')[0],username:'bot_'+token.split(':')[0]},api:{}};};
  const build=({me})=>({me,state:'running',start(){events.push('start:'+me.id);},async stop(){events.push('stop:'+me.id);}});
  const manager=deliveryManager({d,master:'master',mainId:99,prepare,build});
- await manager.activate(tokenA);
- await assert.rejects(manager.activate('invalid'));
- assert.deepEqual(events,['start:1']);assert.equal(openToken(d.setting('delivery_token'),'master'),tokenA);
- await manager.activate(tokenB);
- assert.deepEqual(events,['start:1','stop:1','start:2']);assert.equal(manager.status.username,'two_bot');
- assert.equal(openToken(d.setting('delivery_token'),'master'),tokenB);
- await manager.disconnect();assert.equal(d.setting('delivery_token'),undefined);assert.equal(manager.status.state,'unconfigured');d.db.close();
+ await manager.activate(tokenA);await manager.activate(tokenB);
+ assert.equal(manager.status.online,2);
+ await assert.rejects(manager.activate('invalid',{replaceId:'12345'}));
+ assert.deepEqual(events,['start:12345','start:67890']);
+ assert.equal(openToken(d.get('SELECT sealed_token FROM delivery_bots WHERE bot_id=?','12345').sealed_token,'master'),tokenA);
+ await manager.activate(tokenC,{replaceId:'12345'});
+ assert.deepEqual(events,['start:12345','start:67890','stop:12345','start:99999']);
+ assert.equal(manager.status.online,2);
+ assert.equal(d.get('SELECT 1 FROM delivery_bots WHERE bot_id=?','12345'),undefined);
+ await manager.disconnect('99999');assert.equal(manager.status.count,1);assert.equal(manager.list()[0].id,'67890');
+ await manager.stop();d.db.close();
+});
+test('legacy single delivery token migrates to the bot registry',async()=>{
+ const d=openDb(':memory:');d.set('delivery_token',sealToken(tokenA,'master'));d.set('delivery_username','old_bot');
+ const prepare=async()=>({me:{id:12345,username:'old_bot'},api:{}});
+ const build=({me})=>({me,state:'running',start(){},async stop(){}});
+ const manager=deliveryManager({d,master:'master',mainId:99,prepare,build});await manager.restore();
+ assert.equal(manager.status.online,1);assert.equal(d.setting('delivery_token'),undefined);
+ assert.equal(openToken(d.get('SELECT sealed_token FROM delivery_bots').sealed_token,'master'),tokenA);
+ await manager.stop();d.db.close();
 });
 test('candidate requires distinct bot and posting permission in dump',async()=>{
  const d=openDb(':memory:');d.set('dump','-1009');d.run('INSERT INTO sources VALUES(?,?)','-1001','Archive');

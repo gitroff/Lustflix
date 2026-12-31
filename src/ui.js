@@ -65,8 +65,8 @@ export function indexPanel(job,unpaired=0){
 export function adminPanel({videos,users,sources,dump,backup,state,hideLinks=true,delivery={}}){
   return {text:[title('⚙️ LUSTFLIX  ·  ADMIN'),
     '📚 Videos: <b>'+number(videos)+'</b>\n👥 Users: <b>'+number(users)+'</b>\n📁 Archives: <b>'+number(sources)+'</b>',
-    '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')+'\n🔗 VideoNext links: <b>'+(hideLinks?'Hidden':'Visible')+'</b>\n🤖 Delivery: <b>'+(delivery.username?'@'+html(delivery.username)+' · '+html(delivery.state):'Not configured')+'</b>'].join('\n\n'),
-    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🤖 Delivery bot','admin:delivery')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
+    '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')+'\n🔗 VideoNext links: <b>'+(hideLinks?'Hidden':'Visible')+'</b>\n🤖 Delivery: <b>'+(delivery.count?number(delivery.online)+' / '+number(delivery.count)+' online':delivery.username?'@'+html(delivery.username)+' · '+html(delivery.state):'Not configured')+'</b>'].join('\n\n'),
+    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🤖 Delivery bots','admin:delivery'),btn('👥 Users','admin:users')],[btn('🔒 Force subscription','admin:force'),btn('💎 Access','admin:access')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
 }
 export function channelsPanel(sources,dump,backup){
   const names=sources.slice(0,15).map((s,i)=>'• '+html(clip(s.title,100))+'  <code>'+html(s.chat)+'</code>');
@@ -78,11 +78,36 @@ export function channelsPanel(sources,dump,backup){
 }
 export const cancelKeys=(admin=false)=>[[btn('✖ Cancel',admin?'admin:home':'home')]];
 
-export function deliveryPanel({username,state}={}){
-  return {text:[title('🤖 LUSTFLIX  ·  DELIVERY BOT'),
-    username?'<b>@'+html(username)+'</b>\nStatus: <b>'+html(state??'stopped')+'</b>':'⚪ No delivery bot configured',
-    'Public users browse and receive files here. The main bot remains owner-only.'].join('\n\n'),
-    keys:[[btn(username?'🔄 Replace bot':'➕ Add bot','admin:deliveryset')],
-      ...(username?[[btn('🛑 Disconnect','admin:deliveryremove')]]:[]),
-      [btn('🔄 Refresh','admin:delivery'),btn('‹ Admin','admin:home')]]};
+export function deliveryPanel(bots=[]){
+  return {text:[title('🤖 LUSTFLIX  ·  DELIVERY BOTS'),
+    '<b>'+number(bots.filter(b=>b.state==='running').length)+' / '+number(bots.length)+'</b> online',
+    'Each public bot shares the same catalog and access settings.'].join('\n\n'),
+    keys:[...bots.slice(0,30).map(b=>[btn((b.state==='running'?'🟢 ':'⚪ ')+'@'+b.username,'admin:bot:'+b.id)]),[btn('➕ Add bot','admin:deliveryset')],[btn('🔄 Refresh','admin:delivery'),btn('‹ Admin','admin:home')]]};
+}
+export function botPanel(bot){
+  return {text:title('🤖 DELIVERY BOT')+'\n\n@'+html(bot.username)+'\nStatus: <b>'+html(bot.state)+'</b>',
+    keys:[[btn('🔄 Replace bot','admin:replace:'+bot.id),btn('🛑 Disconnect','admin:remove:'+bot.id)],[btn('‹ Delivery bots','admin:delivery')]]};
+}
+export function forcePanel(channels){
+  return {text:title('🔒 FORCE SUBSCRIPTION')+'\n\n'+(channels.length?channels.map(c=>'• '+html(clip(c.title,90))).join('\n'):'No required channels.'),
+    keys:[...channels.map(c=>[btn('✖ '+clip(c.title,45),'admin:forceremove:'+c.chat)]),[btn('➕ Add required channel','admin:forceadd')],[btn('‹ Admin','admin:home')]]};
+}
+export function usersPanel(rows){
+  return {text:title('👥 USER MANAGEMENT')+'\n\nSelect a recent user or enter a Telegram user ID.',
+    keys:[...rows.map(u=>[btn((u.banned?'🚫 ':u.premium_until>Date.now()?'💎 ':'👤 ')+u.id,'admin:user:'+u.id)]),[btn('🔎 Find by ID','admin:userfind')],[btn('‹ Admin','admin:home')]]};
+}
+const expiry=n=>!n?'None':n>=253402300799000?'Lifetime':n<=Date.now()?'Expired':new Date(n).toISOString().slice(0,16).replace('T',' ')+' UTC';
+export function userPanel(u,usage=0){
+  return {text:[title('👤 USER ACCESS'),'ID: <code>'+html(u.user_id)+'</code>','Status: <b>'+(u.banned?'🚫 Banned':'✅ Active')+'</b>\nPremium: <b>'+expiry(u.premium_until)+'</b>\nVerified: <b>'+expiry(u.verified_until)+'</b>\nFree deliveries today: <b>'+number(usage)+'</b>'].join('\n\n'),
+    keys:[[btn(u.banned?'✅ Unban':'🚫 Ban','admin:ua:'+(u.banned?'unban':'ban')+':'+u.user_id)],
+      [btn('💎 Grant 7 days','admin:ua:p7:'+u.user_id),btn('💎 30 days','admin:ua:p30:'+u.user_id)],
+      [btn('💎 Custom days','admin:ua:custom:'+u.user_id),btn('♾ Lifetime','admin:ua:life:'+u.user_id)],
+      [btn('✖ Revoke premium','admin:ua:revoke:'+u.user_id),btn('🔄 Reset verification','admin:ua:reset:'+u.user_id)],
+      [btn('‹ Users','admin:users')]]};
+}
+export function accessPanel({enabled,configured,hours,limit}){
+  return {text:[title('💎 LUSTFLIX  ·  ACCESS'),
+    '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ Configured':'Not configured')+'\n⏱ Access duration: <b>'+hours+'h</b>\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
+    'Premium bypasses verification and daily quota. Required channels apply to all users.'].join('\n\n'),
+    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Set API URL','admin:shortener'),btn('⏱ Duration','admin:duration')],[btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
 }

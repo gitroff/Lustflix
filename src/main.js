@@ -1,6 +1,7 @@
 import { openDb } from './db.js';
 import { deliveryManager,validToken } from './delivery.js';
-import { btn,html,clip,number,title,indexPanel,adminPanel,channelsPanel,cancelKeys,deliveryPanel } from './ui.js';
+import { accessStore } from './access.js';
+import { btn,html,clip,number,title,indexPanel,adminPanel,channelsPanel,cancelKeys,deliveryPanel,botPanel,forcePanel,usersPanel,userPanel,accessPanel } from './ui.js';
 import { telegram,sleep,isMissingForward } from './telegram.js';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { mkdir,readFile,writeFile,rename,rm,stat } from 'node:fs/promises';
@@ -32,6 +33,9 @@ if(!await exists(path)&&process.env.BACKUP_CHAT_ID){
   catch(e){if(e.message==='No pinned Lustflix backup.')console.log('No backup found; starting new database.');else throw e;}
 }
 const d=openDb(path);
+const access=accessStore(d,token);
+function pruneAccess(){d.run('DELETE FROM verification_codes WHERE expires<=?',Date.now());d.run('DELETE FROM delivery_usage WHERE day<?',new Date(Date.now()-7*86400000).toISOString().slice(0,10));}
+pruneAccess();
 if(process.env.BACKUP_CHAT_ID)d.set('backup',process.env.BACKUP_CHAT_ID);
 d.run("UPDATE jobs SET state='paused' WHERE state='running'");
 const send=(chat,text,keyboard)=>call('sendMessage',{chat_id:chat,text,...(keyboard?{reply_markup:{inline_keyboard:keyboard}}:{})});
@@ -46,6 +50,10 @@ const status=()=>indexPanel(latestJob(),d.get('SELECT count(*) n FROM posts p WH
 const hideLinks=()=>d.setting('hide_videonext_links')!=='off';
 const adminView=()=>adminPanel({videos:countVideos(),users:d.get('SELECT COUNT(*) n FROM users').n,sources:d.get('SELECT COUNT(*) n FROM sources').n,dump:d.setting('dump'),backup:d.setting('backup'),state:latestJob()?.state,hideLinks:hideLinks(),delivery:delivery.status});
 const channelView=()=>channelsPanel(d.all('SELECT * FROM sources ORDER BY title'),d.setting('dump'),d.setting('backup'));
+const forceView=()=>forcePanel(d.all('SELECT * FROM force_channels ORDER BY title'));
+const usersView=()=>usersPanel(d.all('SELECT u.id,a.banned,a.premium_until FROM users u LEFT JOIN user_access a ON a.user_id=u.id ORDER BY u.seen DESC LIMIT 10'));
+const oneUser=id=>userPanel(access.user(id),d.get('SELECT count FROM delivery_usage WHERE user_id=? AND day=?',String(id),new Date().toISOString().slice(0,10))?.count??0);
+const accessView=()=>accessPanel({enabled:access.enabled(),configured:access.configured(),hours:access.hours(),limit:access.limit()});
 async function panel(chat,view,messageId=null){
   const body={chat_id:chat,text:view.text,parse_mode:'HTML',reply_markup:{inline_keyboard:view.keys??[]}};
   if(messageId){
@@ -144,6 +152,20 @@ async function validateChannel(ref){
 }
 const me=await call('getMe');
 const delivery=deliveryManager({d,master:token,mainId:me.id,chatSchedule});
+async function requireChannel(ref,provided){
+  if(d.get('SELECT COUNT(*) n FROM force_channels').n>=10)throw Error('Maximum 10 required channels.');
+  const c=await validateChannel(ref);
+  const missing=await delivery.missingChannel(String(c.id));
+  if(missing.length)throw Error('Add these delivery bots as admins in the channel first: '+missing.map(x=>'@'+x).join(', '));
+  let link=provided||(c.username?'https://t.me/'+c.username:null);
+  if(!link){
+    const invite=await call('createChatInviteLink',{chat_id:c.id,name:'Lustflix required channel'});
+    link=invite.invite_link;
+  }
+  let u;try{u=new URL(link);}catch{throw Error('Enter a valid Telegram join URL.');}
+  if(u.protocol!=='https:'||!['t.me','telegram.me'].includes(u.hostname.toLowerCase())||u.username||u.password||!/^\/(?:\+[A-Za-z0-9_-]+|joinchat\/[A-Za-z0-9_-]+|[A-Za-z0-9_]+)\/?$/.test(u.pathname)||u.search||u.hash)throw Error('Use a Telegram channel username or invite URL.');
+  d.run('INSERT INTO force_channels VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET title=excluded.title,join_url=excluded.join_url',String(c.id),c.title??String(c.id),u.href);
+}
 async function configure(kind,ref){
   const c=await validateChannel(ref);
   if(kind==='source'){
@@ -160,18 +182,40 @@ async function handleMessage(m){
   const chat=chatId(m),user=String(m.from.id),admin=true;
   const text=m.text??'', [cmd,...args]=text.trim().split(/\s+/), arg=args.join(' ');
   // Never store or echo a token as a search, channel ID, or caption.
-  if(pending.get(user)==='delivery'&&text&&!cmd.startsWith('/')){
+  if((pending.get(user)==='delivery'||pending.get(user)?.startsWith('replace:'))&&text&&!cmd.startsWith('/')){
     await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
-    try{const bot=await delivery.activate(text.trim());pending.delete(user);
-      return panel(chat,{text:title('✅ DELIVERY BOT CONNECTED')+'\n\n@'+html(bot.username)+' is running.\nThe catalog is shared automatically.',keys:[[btn('‹ Admin','admin:home')]]});
-    }catch(e){return panel(chat,{text:title('⚠️ DELIVERY SETUP')+'\n\n'+html(clip(e.message,300)),keys:[[btn('✖ Cancel','admin:home')]]});}
+    try{const action=pending.get(user);const bot=await delivery.activate(text.trim(),{replaceId:action.startsWith('replace:')?action.slice(8):null});pending.delete(user);
+      return panel(chat,{text:title('✅ DELIVERY BOT CONNECTED')+'\n\n@'+html(bot.username)+' is running.\nThe catalog is shared automatically.',keys:[[btn('‹ Delivery bots','admin:delivery')]]});
+    }catch(e){return panel(chat,{text:title('⚠️ DELIVERY SETUP')+'\n\n'+html(clip(String(e.message).replaceAll(text.trim(),'[token]'),300)),keys:[[btn('✖ Cancel','admin:home')]]});}
   }
   if(validToken(text.trim())){
     await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
     return panel(chat,{text:'Open Admin → Delivery bot to add or replace a token.',keys:[[btn('🤖 Delivery bot','admin:delivery')]]});
   }
   if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,adminView());}
-  if(cmd==='/delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.status));}
+  if(cmd==='/delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.list()));}
+  if(cmd==='/users'){pending.delete(user);return panel(chat,usersView());}
+  if(cmd==='/user'&&/^\d{1,16}$/.test(arg)){pending.delete(user);return panel(chat,oneUser(arg));}
+  if(cmd==='/access'){pending.delete(user);return panel(chat,accessView());}
+  if(cmd==='/forcesub'){pending.delete(user);return panel(chat,forceView());}
+  const mode=pending.get(user);
+  if(mode==='shortener'&&text&&!cmd.startsWith('/')){
+    await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
+    try{access.setTemplate(text.trim());pending.delete(user);return panel(chat,accessView());}
+    catch{return panel(chat,inputPanel('⚠️ SHORTENER API','Invalid template. Enter a public HTTPS API URL containing <code>{url}</code> as the destination placeholder.',true));}
+  }
+  if((mode==='duration'||mode==='limit'||mode?.startsWith('premium:')||mode==='userfind')&&text&&!cmd.startsWith('/')){
+    const n=Number(text.trim());
+    if(mode==='userfind'){if(!/^\d{1,16}$/.test(text.trim()))throw Error('Enter a Telegram user ID.');pending.delete(user);return panel(chat,oneUser(text.trim()));}
+    if(mode.startsWith('premium:')){const id=mode.slice(8);access.setUser(id,'premium',n);pending.delete(user);return panel(chat,oneUser(id));}
+    if(!Number.isInteger(n)||n<(mode==='duration'?1:0)||n>(mode==='duration'?720:10000))throw Error('Invalid value.');
+    d.set(mode==='duration'?'verification_hours':'daily_limit',n);pending.delete(user);return panel(chat,accessView());
+  }
+  if(mode==='forceadd'&&(!cmd.startsWith('/')||getOrigin(m))){
+    const origin=getOrigin(m),[ref,join]=text.split('|').map(x=>x.trim());
+    if(!origin&&!ref)throw Error('Forward a channel post or send its ID.');
+    await requireChannel(origin?.chat??ref,join);pending.delete(user);return panel(chat,forceView());
+  }
   if(admin){
     if(cmd==='/admin'||cmd==='/stats'){pending.delete(user);return panel(chat,adminView());}
     if(cmd==='/backup')return send(chat,'Backup saved and pinned: #'+await backup());
@@ -227,13 +271,43 @@ async function handleCallback(q){
     newJob(o.chat,first,o.mid);sessions.delete('index:'+user);return panel(chat,status(),textMid);
   }
   if(data==='admin:home'){pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
-  if(data==='admin:delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.status),textMid);}
-  if(data==='admin:deliveryset'){
-    pending.set(user,'delivery');
-    return panel(chat,inputPanel('🤖 DELIVERY BOT','Send the new bot token from BotFather in this private chat. Add that bot as admin in every archive and the dump channel first. Your current delivery bot stays active if verification fails.',true),textMid);
+  if(data==='admin:delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.list()),textMid);}
+  if(data.startsWith('admin:bot:')){
+    const bot=delivery.list().find(b=>b.id===data.slice(10));if(!bot)throw Error('Delivery bot not found.');return panel(chat,botPanel(bot),textMid);
   }
-  if(data==='admin:deliveryremove')return panel(chat,{text:title('⚠️ DISCONNECT BOT')+'\n\nStop public delivery? Indexed files and backups will remain intact.',keys:[[btn('Disconnect','admin:deliveryconfirm'),btn('Cancel','admin:delivery')]]},textMid);
-  if(data==='admin:deliveryconfirm'){await delivery.disconnect();return panel(chat,deliveryPanel(delivery.status),textMid);}
+  if(data==='admin:deliveryset'||data.startsWith('admin:replace:')){
+    if(data==='admin:deliveryset'&&delivery.list().length>=30)throw Error('Maximum 30 delivery bots.');
+    const id=data.startsWith('admin:replace:')?data.slice(14):null;
+    if(id&&!delivery.list().some(b=>b.id===id))throw Error('Delivery bot not found.');
+    pending.set(user,id?'replace:'+id:'delivery');
+    return panel(chat,inputPanel('🤖 DELIVERY BOT','Send the bot token from BotFather in this private chat. Add it as admin in every archive, dump and required subscription channel first. Existing bots stay active if verification fails.',true),textMid);
+  }
+  if(data.startsWith('admin:remove:')){
+    const id=data.slice(13);return panel(chat,{text:title('⚠️ DISCONNECT BOT')+'\n\nStop this public bot? Catalog and user access remain intact.',keys:[[btn('Disconnect','admin:delconfirm:'+id),btn('Cancel','admin:delivery')]]},textMid);
+  }
+  if(data.startsWith('admin:delconfirm:')){await delivery.disconnect(data.slice(17));return panel(chat,deliveryPanel(delivery.list()),textMid);}
+  if(data==='admin:force'){pending.delete(user);return panel(chat,forceView(),textMid);}
+  if(data==='admin:forceadd'){pending.set(user,'forceadd');return panel(chat,inputPanel('🔒 ADD REQUIRED CHANNEL','Add all delivery bots and the main bot as channel admins. Forward a channel post or send <code>channel_id | https://t.me/invite</code>. The invite is optional for public channels.',true),textMid);}
+  if(data.startsWith('admin:forceremove:')){d.run('DELETE FROM force_channels WHERE chat=?',data.slice(18));return panel(chat,forceView(),textMid);}
+  if(data==='admin:users'){pending.delete(user);return panel(chat,usersView(),textMid);}
+  if(data==='admin:userfind'){pending.set(user,'userfind');return panel(chat,inputPanel('🔎 FIND USER','Enter the Telegram numeric user ID.',true),textMid);}
+  if(/^admin:user:\d{1,16}$/.test(data))return panel(chat,oneUser(data.slice(11)),textMid);
+  if(/^admin:ua:(ban|unban|p7|p30|custom|life|revoke|reset):\d{1,16}$/.test(data)){
+    const [, ,action,id]=data.split(':');
+    if(action==='custom'){pending.set(user,'premium:'+id);return panel(chat,inputPanel('💎 PREMIUM DURATION','Enter number of days (1–3650).',true),textMid);}
+    const days={p7:7,p30:30,life:-1}[action];
+    access.setUser(id,days===undefined?action:'premium',days);return panel(chat,oneUser(id),textMid);
+  }
+  if(data==='admin:access'){pending.delete(user);return panel(chat,accessView(),textMid);}
+  if(data==='admin:verifytoggle'){
+    if(!access.enabled()&&!access.configured())throw Error('Configure the shortener API URL first.');
+    d.set('verification_enabled',access.enabled()?'off':'on');return panel(chat,accessView(),textMid);
+  }
+  if(['admin:shortener','admin:duration','admin:limit'].includes(data)){
+    const mode=data.slice(6);pending.set(user,mode);
+    const info={shortener:'Send a provider HTTPS API URL template, including <code>{url}</code> where the encoded Telegram deep link goes. Example: <code>https://short.example/api?api=KEY&amp;url={url}</code>. The template is encrypted and never displayed.',duration:'Enter access duration in hours (1–720).',limit:'Enter maximum free deliveries per UTC day (0 = unlimited).'};
+    return panel(chat,inputPanel('💎 ACCESS SETTINGS',info[mode],true),textMid);
+  }
   if(data==='admin:togglelinks'){d.set('hide_videonext_links',hideLinks()?'off':'on');return panel(chat,adminView(),textMid);}
   if(data==='admin:channels'){pending.delete(user);return panel(chat,channelView(),textMid);}
   if(['admin:source','admin:dump','admin:backupchannel'].includes(data)){
@@ -259,9 +333,9 @@ async function handle(u){
   else if(u.callback_query)await handleCallback(u.callback_query);
 }
 await call('deleteWebhook',{drop_pending_updates:false});
-await call('setMyCommands',{commands:[{command:'start',description:'Admin dashboard'},{command:'admin',description:'Admin controls'},{command:'index',description:'Historical indexing'},{command:'delivery',description:'Manage public delivery bot'},{command:'backup',description:'Save SQLite backup'}]});
+await call('setMyCommands',{commands:[{command:'start',description:'Admin dashboard'},{command:'admin',description:'Admin controls'},{command:'index',description:'Historical indexing'},{command:'delivery',description:'Manage public delivery bot'},{command:'backup',description:'Save SQLite backup'},{command:'users',description:'Manage user access'},{command:'access',description:'Verification and premium'},{command:'forcesub',description:'Required channels'}]});
 await delivery.restore();
-const timer=setInterval(()=>{if(d.setting('backup'))backup().catch(e=>console.error('Backup:',e.message));},6*3600000);timer.unref();
+const timer=setInterval(()=>{pruneAccess();if(d.setting('backup'))backup().catch(e=>console.error('Backup:',e.message));},6*3600000);timer.unref();
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{shutdown=true;void delivery.stop();clearInterval(timer);if(activeId)d.run("UPDATE jobs SET state='paused' WHERE id=? AND state='running'",activeId);});
 console.log('Lustflix started as @'+me.username);
 let offset=Number(d.setting('offset')??0);

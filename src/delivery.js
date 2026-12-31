@@ -1,20 +1,11 @@
-import {createHash,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {setTimeout as wait} from 'node:timers/promises';
 import {telegram} from './telegram.js';
 import {homePanel,catalogPanel,btn,html,clip,title} from './ui.js';
 import {deliveryPayload,filterCaption} from './captions.js';
 
-const key=master=>createHash('sha256').update('lustflix:delivery-token:v1\0').update(master).digest();
-export function sealToken(token,master){
-  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key(master),iv);
-  const ciphertext=Buffer.concat([cipher.update(token,'utf8'),cipher.final()]);
-  return [iv,cipher.getAuthTag(),ciphertext].map(b=>b.toString('base64url')).join('.');
-}
-export function openToken(sealed,master){
-  const [iv,tag,data]=sealed.split('.').map(x=>Buffer.from(x,'base64url'));
-  const decipher=createDecipheriv('aes-256-gcm',key(master),iv);decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data),decipher.final()]).toString('utf8');
-}
+export {sealToken,openToken} from './secrets.js';
+import {sealToken,openToken} from './secrets.js';
+import {accessStore, membershipGate, verificationLink} from './access.js';
 export const validToken=t=>/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(t);
 const commands=[{command:'start',description:'Open catalog'},{command:'browse',description:'Browse videos'},{command:'latest',description:'Latest videos'},{command:'search',description:'Search by title'},{command:'random',description:'Random video'},{command:'help',description:'How to browse'}];
 export async function prepareDelivery({token,mainId,d,chatSchedule,clientFactory=telegram}){
@@ -26,11 +17,11 @@ export async function prepareDelivery({token,mainId,d,chatSchedule,clientFactory
   const dump=d.setting('dump');
   if(!dump)throw Error('Configure the dump channel before adding the delivery bot.');
   const sources=d.all('SELECT chat FROM sources');
-  for(const chat of [dump,...sources.map(s=>s.chat)]){
+  for(const chat of new Set([dump,...sources.map(s=>s.chat),...d.all('SELECT chat FROM force_channels').map(s=>s.chat)])){
     let member;
     try{member=await api.call('getChatMember',{chat_id:chat,user_id:me.id});}catch{}
     if(!member||!['administrator','creator'].includes(member.status)||(chat===dump&&member.status==='administrator'&&!member.can_post_messages))
-      throw Error('Add @'+me.username+' as admin in archive and dump channels (post permission in dump). Missing: '+chat);
+      throw Error('Add @'+me.username+' as admin in archive, dump and required subscription channels (post permission in dump). Missing: '+chat);
   }
   try{
     await api.call('deleteWebhook',{drop_pending_updates:false});
@@ -57,14 +48,15 @@ export function photoCache(d,botId,call){
 const invalidFile=e=>e.code===400&&/wrong file identifier|file_id|file reference|invalid file/i.test(e.message);
 const searchView=()=>({text:title('🔍 LUSTFLIX  ·  SEARCH')+'\n\nSend a title or keyword.',keys:[[btn('✖ Cancel','home')]]});
 const helpView=()=>({text:title('ℹ️ LUSTFLIX  ·  HELP')+'\n\nBrowse or search titles. Use Next and Previous to explore, then Get video to receive the file.',keys:[[btn('🏠 Home','home')]]});
-export function deliveryService({d,api,me,logger=console}){
+export function deliveryService({d,api,me,master='',logger=console,shortener}){
   const stopSignal=new AbortController(),signal=stopSignal.signal;
   const call=(m,p)=>api.call(m,p,signal);
   const cache=photoCache(d,me.id,call),sessions=new Map(),pending=new Set();
+  const access=accessStore(d,master),membership=membershipGate(d,call);
   const offsetKey='delivery_offset:'+me.id;
   const hide=()=>d.setting('hide_videonext_links')!=='off';
   let task=null,state='ready';
-  const home=()=>homePanel(d.get('SELECT count(*) n FROM videos').n,false);
+  const home=()=>{const p=homePanel(d.get('SELECT count(*) n FROM videos').n,false);p.keys.push([btn('👤 My access','profile')]);return p;};
   async function panel(chat,view,mid=null){
     const body={chat_id:chat,text:view.text,parse_mode:'HTML',reply_markup:{inline_keyboard:view.keys??[]}};
     if(mid){try{return await call('editMessageText',{...body,message_id:mid});}catch(e){if(/message is not modified/i.test(e.message))return;throw e;}}
@@ -89,12 +81,48 @@ export function deliveryService({d,api,me,logger=console}){
     if(sessions.size>=5000&&!sessions.has(user))sessions.delete(sessions.keys().next().value);
     sessions.set(user,{query,mid});
   }
+  async function allowed(chat,user,refresh=false){
+    if(access.user(user).banned){await panel(chat,{text:'🚫 Access restricted.'});return false;}
+    const missing=await membership.missing(user,refresh);
+    if(missing.length){
+      await panel(chat,{text:title('🔒 REQUIRED CHANNELS')+'\n\nJoin the channels below, then tap Check membership.',keys:[...missing.map(c=>[{text:'➕ '+clip(c.title,45),url:c.join_url}]),[btn('✅ Check membership','checkjoin')]]});
+      return false;
+    }
+    return true;
+  }
+  function profile(user){
+    const u=access.user(user),premium=access.premium(user);
+    return {text:title('👤 LUSTFLIX  ·  MY ACCESS')+'\n\nPlan: <b>'+(premium?'💎 Premium':'Free')+'</b>\nVerification: <b>'+(premium||!access.enabled()?'Not required':access.verified(user)?new Date(u.verified_until).toISOString().slice(0,16).replace('T',' ')+' UTC':'Required for delivery')+'</b>\nDaily limit: <b>'+(premium||!access.limit()?'Unlimited':access.limit())+'</b>',keys:[[btn('🏠 Home','home')]]};
+  }
+  async function getVideo(chat,user,id){
+    const v=d.get('SELECT * FROM videos WHERE id=?',id);
+    if(!v)return panel(chat,{text:'Video unavailable.',keys:[[btn('🎬 Browse','browse')]]});
+    const reservation=access.reserve(user);
+    if(!reservation.ok){
+      if(reservation.reason==='banned')return panel(chat,{text:'🚫 Access restricted.'});
+      if(reservation.reason==='limit')return panel(chat,{text:title('⏳ DAILY LIMIT')+'\n\nYour free delivery limit has been reached. It resets at 00:00 UTC.',keys:[[btn('👤 My access','profile')]]});
+      try{
+        const link=await verificationLink({d,access,user,bot:me.id,username:me.username,videoId:id,signal,shorten:shortener});
+        return panel(chat,{text:title('🔐 VERIFY ACCESS')+'\n\nOpen the verification link and return to this bot. Access lasts <b>'+access.hours()+' hours</b> and is shared with the other delivery bots.',keys:[[{text:'🔗 Verify access',url:link}],[btn('🏠 Home','home')]]});
+      }catch{return panel(chat,{text:'⚠️ Verification is temporarily unavailable. Please try again later.',keys:[[btn('🔄 Try again','get:'+id)]]});}
+    }
+    try{return await call('copyMessage',deliveryPayload(chat,v,hide()));}
+    catch(e){access.release(user,reservation);throw e;}
+  }
   async function handle(u){
     const m=u.message,q=u.callback_query;
     if(m?.chat.type==='private'&&m.from){
       const chat=m.chat.id,user=String(m.from.id),text=m.text??'', [cmd,...args]=text.trim().split(/\s+/);
       if(!text)return;
       d.run('INSERT INTO users VALUES(?,?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen',user,Date.now());
+      if(!['/start','/cancel','/help','/browse','/latest','/random','/search','/profile'].includes(cmd)&&!pending.has(user))return;
+      if(!await allowed(chat,user))return;
+      if(cmd==='/start'&&/^v_[A-Za-z0-9_-]{24}$/.test(args[0]??'')){
+        const result=access.redeem(user,me.id,args[0].slice(2));pending.delete(user);
+        if(!result)return panel(chat,{text:'⚠️ Verification link expired, already used, or belongs to another user/bot.',keys:[[btn('🏠 Home','home')]]});
+        return panel(chat,{text:title('✅ ACCESS VERIFIED')+'\n\nYour verification is active until '+new Date(result.until).toISOString().slice(0,16).replace('T',' ')+' UTC.',keys:[[btn('▶️ Get video','get:'+result.videoId)],[btn('🏠 Home','home')]]});
+      }
+      if(cmd==='/profile')return panel(chat,profile(user));
       if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,home());}
       if(cmd==='/help'){pending.delete(user);return panel(chat,helpView());}
       if(['/browse','/latest','/random'].includes(cmd)){pending.delete(user);return show(chat,user,cmd==='/random'?'random':'first');}
@@ -106,6 +134,11 @@ export function deliveryService({d,api,me,logger=console}){
     const chat=q.message.chat.id,user=String(q.from.id),mid=q.message.message_id,data=q.data??'',textMid=q.message.text?mid:null;
     await call('answerCallbackQuery',{callback_query_id:q.id}).catch(()=>{});
     if(data==='noop')return;
+    if(!['home','help','search','browse','latest','random','profile','checkjoin'].includes(data)&&!/^nav:(prev|next):\d+$/.test(data)&&!/^get:\d+$/.test(data))return;
+    // Recheck membership on delivery; browsing can use a short positive cache.
+    if(!await allowed(chat,user,data==='checkjoin'||data.startsWith('get:')))return;
+    if(data==='checkjoin')return panel(chat,home());
+    if(data==='profile')return panel(chat,profile(user),textMid);
     if(data==='home'){pending.delete(user);return panel(chat,home(),textMid);}
     if(data==='help')return panel(chat,helpView(),textMid);
     if(data==='search'){if(pending.size>=5000)pending.delete(pending.values().next().value);pending.add(user);return panel(chat,searchView(),textMid);}
@@ -119,9 +152,7 @@ export function deliveryService({d,api,me,logger=console}){
       const [,dir,id]=data.split(':');pending.delete(user);return show(chat,user,dir,s.query,Number(id),mid);
     }
     if(/^get:\d+$/.test(data)){
-      const v=d.get('SELECT * FROM videos WHERE id=?',Number(data.split(':')[1]));
-      if(v)return call('copyMessage',deliveryPayload(chat,v,hide()));
-      return panel(chat,{text:'Video unavailable.',keys:[[btn('🎬 Browse','browse')]]});
+      return getVideo(chat,user,Number(data.split(':')[1]));
     }
     // Deliberately no admin command or callback routing in the public bot.
   }
@@ -153,33 +184,46 @@ export function deliveryService({d,api,me,logger=console}){
       state='stopped';
     })();
   }
-  return {me,start,handle,get state(){return state;},async stop(){stopSignal.abort();await task;state='stopped';}};
+  return {me,start,handle,async checkChannel(chat){try{const m=await call('getChatMember',{chat_id:chat,user_id:me.id});return ['administrator','creator'].includes(m.status);}catch{return false;}},get state(){return state;},async stop(){stopSignal.abort();await task;state='stopped';}};
 }
 
 export function deliveryManager({d,master,mainId,chatSchedule,prepare=prepareDelivery,build=deliveryService}){
-  let current=null, failure=false;
-  async function activate(token,{save=true}={}){
-    // Validate and configure the candidate before touching the running bot.
-    const prepared=await prepare({token,mainId,d,chatSchedule});
-    const candidate=build({d,...prepared});
-    if(save)d.transaction(()=>{d.set('delivery_token',sealToken(token,master));d.set('delivery_username',prepared.me.username);});
-    if(current)await current.stop();
-    current=candidate;failure=false;current.start();
+  const running=new Map(),failed=new Set();
+  async function activate(token,{replaceId=null,save=true}={}){
+    const prepared=await prepare({token,mainId,d,chatSchedule}),id=String(prepared.me.id);
+    if(replaceId&&String(replaceId)!==id&&d.get('SELECT 1 FROM delivery_bots WHERE bot_id=?',id))throw Error('That delivery bot is already configured. Choose another bot.');
+    const candidate=build({d,master,...prepared});
+    if(save)d.transaction(()=>{
+      d.run('INSERT INTO delivery_bots VALUES(?,?,?) ON CONFLICT(bot_id) DO UPDATE SET username=excluded.username,sealed_token=excluded.sealed_token',id,prepared.me.username,sealToken(token,master));
+      if(replaceId&&String(replaceId)!==id)d.run('DELETE FROM delivery_bots WHERE bot_id=?',String(replaceId));
+    });
+    else d.run('UPDATE delivery_bots SET username=? WHERE bot_id=?',prepared.me.username,id);
+    for(const old of new Set([id,...(replaceId?[String(replaceId)]:[])])){
+      if(running.has(old))await running.get(old).stop();
+      running.delete(old);failed.delete(old);
+    }
+    running.set(id,candidate);candidate.start();
     return prepared.me;
   }
+  function list(){return d.all('SELECT bot_id,username FROM delivery_bots ORDER BY username').map(row=>({id:row.bot_id,username:row.username,state:running.get(row.bot_id)?.state??(failed.has(row.bot_id)?'error':'stopped')}));}
   return {
-    activate,
-    get status(){return {username:current?.me.username??d.setting('delivery_username'),state:current?.state??(failure?'error':d.setting('delivery_token')?'stopped':'unconfigured')};},
+    activate,list,
+    get status(){const bots=list();return {count:bots.length,online:bots.filter(b=>b.state==='running').length};},
     async restore(){
+      // Migrate original single-token setting without requiring a re-index or token re-entry.
       const stored=d.setting('delivery_token');
-      if(!stored)return;
-      try{await activate(openToken(stored,master),{save:false});}
-      catch{failure=true;console.warn('Delivery bot not started; verify its token and channel permissions in the main bot.');}
+      if(stored){
+        try{const token=openToken(stored,master),id=token.split(':')[0];if(!validToken(token))throw Error('Invalid token');
+          d.transaction(()=>{d.run('INSERT OR IGNORE INTO delivery_bots VALUES(?,?,?)',id,d.setting('delivery_username')??('bot_'+id),stored);d.run('DELETE FROM settings WHERE key IN (?,?)','delivery_token','delivery_username');});
+        }catch{console.warn('Legacy delivery token could not be migrated. Add the bot again.');}
+      }
+      await Promise.all(d.all('SELECT * FROM delivery_bots').map(async b=>{
+        try{await activate(openToken(b.sealed_token,master),{save:false});}
+        catch{failed.add(b.bot_id);console.warn('A delivery bot could not start; verify its permissions or replace its token.');}
+      }));
     },
-    async disconnect(){
-      d.transaction(()=>{d.run('DELETE FROM settings WHERE key IN (?,?)','delivery_token','delivery_username');});
-      if(current)await current.stop();current=null;failure=false;
-    },
-    async stop(){if(current)await current.stop();}
+    async disconnect(id){id=String(id);d.run('DELETE FROM delivery_bots WHERE bot_id=?',id);if(running.has(id))await running.get(id).stop();running.delete(id);failed.delete(id);},
+    async missingChannel(chat){const missing=[];for(const b of list()){const service=running.get(b.id);if(service&&!(await service.checkChannel(chat)))missing.push(b.username);}return missing;},
+    async stop(){await Promise.all([...running.values()].map(s=>s.stop()));}
   };
 }
