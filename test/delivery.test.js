@@ -115,3 +115,24 @@ test('permission test passes only after dump is configured and every channel pas
  posting=false;await assert.rejects(prepareDelivery(opts),/Missing/);
  d.db.close();
 });
+
+test('public UI keeps catalog paging in place and account refresh edits one text panel',async()=>{
+ const d=openDb(':memory:');d.set('dump','-1009');
+ for(let i=1;i<=2;i++){
+  d.ingest('-1001',i*2-1,{caption:'Sample '+i,video:{file_id:'v'+i,file_unique_id:'u'+i,duration:125,file_size:500}});
+  d.ingest('-1001',i*2,{caption:'Sample '+i,photo:[{file_id:'p'+i,file_unique_id:'pu'+i}]});
+ }
+ const calls=[],api={call:async(m,p)=>{calls.push({m,p});if(m==='forwardMessage')return {photo:[{file_id:'photo'+p.message_id}]};if(m==='sendPhoto')return {message_id:101};return {};}};
+ const bot=deliveryService({d,api,me:{id:5,username:'public_bot'}});
+ const msg=text=>({message:{chat:{id:42,type:'private'},from:{id:42,first_name:'Test <name>'},text}});
+ const cb=(data,mid=101,text)=>({callback_query:{id:'x',from:{id:42,first_name:'Test <name>'},message:{chat:{id:42,type:'private'},message_id:mid,text},data}});
+ await bot.handle(msg('/start'));assert.match(calls.at(-1).p.text,/Test &lt;name&gt;/);
+ await bot.handle(cb('browse',100,'Home'));assert.equal(calls.at(-1).m,'sendPhoto');
+ await bot.handle(cb('nav:next:2'));assert.equal(calls.at(-1).m,'editMessageMedia');assert.equal(calls.at(-1).p.message_id,101);assert.match(calls.at(-1).p.media.caption,/Sample 1/);
+ assert.equal(calls.filter(x=>x.m==='sendPhoto').length,1);
+ await bot.handle(cb('profile'));assert.match(calls.at(-1).p.text,/MY ACCOUNT/);
+ await bot.handle(cb('profile',102,'Account'));assert.equal(calls.at(-1).m,'editMessageText');assert.equal(calls.at(-1).p.message_id,102);
+ await bot.handle(cb('search',102,'Account'));await bot.handle(cb('profile',102,'Search'));
+ const length=calls.length;await bot.handle(msg('not a search'));assert.equal(calls.length,length);
+ await bot.stop();d.db.close();
+});

@@ -54,7 +54,7 @@ const adminView=()=>adminPanel({videos:countVideos(),users:d.get('SELECT COUNT(*
 const channelView=()=>channelsPanel(d.all('SELECT * FROM sources ORDER BY title'),d.setting('dump'),d.setting('backup'));
 const forceView=()=>forcePanel(d.all('SELECT * FROM force_channels ORDER BY title'));
 const usersView=()=>usersPanel(d.all('SELECT u.id,a.banned,a.premium_until FROM users u LEFT JOIN user_access a ON a.user_id=u.id ORDER BY u.seen DESC LIMIT 10'));
-const oneUser=id=>userPanel(access.user(id),d.get('SELECT count FROM delivery_usage WHERE user_id=? AND day=?',String(id),new Date().toISOString().slice(0,10))?.count??0);
+const oneUser=id=>userPanel(access.user(id),d.get('SELECT count FROM delivery_usage WHERE user_id=? AND day=?',String(id),new Date().toISOString().slice(0,10))?.count??0,access.mode()==='count'?access.remaining(id):null);
 const accessView=()=>accessPanel({enabled:access.enabled(),configured:access.configured(),hours:access.hours(),limit:access.limit(),providerCount:access.providers().length,mode:access.mode(),free:access.free(),grant:access.grant()});
 const shortenerView=()=>shortenerListPanel(access.providers(),{hours:access.hours(),mode:access.mode(),free:access.free(),grant:access.grant()});
 const providerView=id=>{const list=access.providers(),index=list.findIndex(p=>p.id===Number(id));if(index<0)throw Error('Shortener not found.');return shortenerProviderPanel(list[index],index+1);};

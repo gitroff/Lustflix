@@ -1,13 +1,13 @@
 import {setTimeout as wait} from 'node:timers/promises';
 import {telegram} from './telegram.js';
-import {homePanel,catalogPanel,btn,html,clip,title} from './ui.js';
+import {homePanel,catalogPanel,accountPanel,verificationPanel,verifiedPanel,searchPanel,helpPanel,btn,html,clip,title} from './ui.js';
 import {deliveryPayload,filterCaption} from './captions.js';
 
 export {sealToken,openToken} from './secrets.js';
 import {sealToken,openToken} from './secrets.js';
 import {accessStore, membershipGate, verificationLink} from './access.js';
 export const validToken=t=>/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(t);
-const commands=[{command:'start',description:'Open catalog'},{command:'browse',description:'Browse videos'},{command:'latest',description:'Latest videos'},{command:'search',description:'Search by title'},{command:'random',description:'Random video'},{command:'help',description:'How to browse'}];
+const commands=[{command:'start',description:'Open catalog'},{command:'browse',description:'Browse videos'},{command:'latest',description:'Latest videos'},{command:'search',description:'Search by title'},{command:'random',description:'Random video'},{command:'profile',description:'My account and access'},{command:'help',description:'How to browse'}];
 export function requiredDeliveryChannels(d){
   const channels=new Map();
   const add=(chat,title,role,needsPost=false)=>{
@@ -76,8 +76,6 @@ export function photoCache(d,botId,call){
   return {get,clear};
 }
 const invalidFile=e=>e.code===400&&/wrong file identifier|file_id|file reference|invalid file/i.test(e.message);
-const searchView=()=>({text:title('🔍 LUSTFLIX  ·  SEARCH')+'\n\nSend a title or keyword.',keys:[[btn('✖ Cancel','home')]]});
-const helpView=()=>({text:title('ℹ️ LUSTFLIX  ·  HELP')+'\n\nBrowse or search titles. Use Next and Previous to explore, then Get video to receive the file.',keys:[[btn('🏠 Home','home')]]});
 export function deliveryService({d,api,me,master='',logger=console,shortener}){
   const stopSignal=new AbortController(),signal=stopSignal.signal;
   const call=(m,p)=>api.call(m,p,signal);
@@ -86,7 +84,13 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
   const offsetKey='delivery_offset:'+me.id;
   const hide=()=>d.setting('hide_videonext_links')!=='off';
   let task=null,state='ready';
-  const home=()=>{const p=homePanel(d.get('SELECT count(*) n FROM videos').n,false);p.keys.push([btn('👤 My access','profile')]);return p;};
+  function account(user){
+    const now=Date.now(),u=access.user(user),premium=u.premium_until>now,enabled=access.enabled(),mode=access.mode();
+    const balance=access.remaining(user),limit=access.limit();
+    const used=d.get('SELECT count FROM delivery_usage WHERE user_id=? AND day=?',String(user),new Date(now).toISOString().slice(0,10))?.count??0;
+    return {premium,premiumUntil:u.premium_until,enabled,mode,verified:u.verified_until>now,verifiedUntil:u.verified_until,...balance,limit,used,dailyRemaining:Math.max(0,limit-used),nextProvider:enabled&&!premium?access.nextProvider(user)?.name:''};
+  }
+  const home=(user,name)=>homePanel(d.get('SELECT count(*) n FROM videos').n,false,{name,account:account(user)});
   async function panel(chat,view,mid=null){
     const body={chat_id:chat,text:view.text,parse_mode:'HTML',reply_markup:{inline_keyboard:view.keys??[]}};
     if(mid){try{return await call('editMessageText',{...body,message_id:mid});}catch(e){if(/message is not modified/i.test(e.message))return;throw e;}}
@@ -95,10 +99,10 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
   async function show(chat,user,direction='first',query='',anchor=0,mid=null){
     const res=d.browse(query,anchor,direction);
     if(!res.row){
-      if(!mid)await panel(chat,{text:title('🔍 LUSTFLIX')+'\n\nNo matching videos'+(query?' for <b>'+html(clip(filterCaption(query,hide()),100))+'</b>':'')+'.',keys:[[btn('🔍 Search again','search'),btn('🏠 Home','home')]]});
+      if(!mid)await panel(chat,{text:title('🔍 LUSTFLIX  ·  NO RESULTS')+'\n\nNo matching videos'+(query?' for <b>'+html(clip(filterCaption(query,hide()),100))+'</b>':'')+'.',keys:[[btn('🔍 Search again','search'),btn('🏠 Home','home')]]});
       return;
     }
-    const {row}=res,{caption,keys}=catalogPanel(res,query,hide()),markup={inline_keyboard:keys};
+    const {row}=res,{caption,keys}=catalogPanel(res,query,hide(),{premium:access.premium(user)}),markup={inline_keyboard:keys};
     for(let attempt=0;attempt<2;attempt++){
       const file=await cache.get(row);
       try{
@@ -115,30 +119,24 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
     if(access.user(user).banned){await panel(chat,{text:'🚫 Access restricted.'});return false;}
     const missing=await membership.missing(user,refresh);
     if(missing.length){
-      await panel(chat,{text:title('🔒 REQUIRED CHANNELS')+'\n\nJoin the channels below, then tap Check membership.',keys:[...missing.map(c=>[{text:'➕ '+clip(c.title,45),url:c.join_url}]),[btn('✅ Check membership','checkjoin')]]});
+      await panel(chat,{text:title('🔒 LUSTFLIX  ·  MEMBERSHIP')+'\n\n<b>Join the required channels</b>\nOnce you have joined each channel, tap Check membership to continue.',keys:[...missing.map(c=>[{text:'➕ '+clip(c.title,45),url:c.join_url}]),[btn('✅ Check membership','checkjoin')]]});
       return false;
     }
     return true;
   }
-  function profile(user){
-    const u=access.user(user),premium=access.premium(user);
-    const countMode=access.mode()==='count',balance=access.remaining(user);
-    const verification=premium||!access.enabled()?'Not required':countMode?balance.free+balance.earned>0?'Active · delivery credits':'Required for delivery':access.verified(user)?new Date(u.verified_until).toISOString().slice(0,16).replace('T',' ')+' UTC':'Required for delivery';
-    const credits=(!premium&&access.enabled()&&countMode)?'\nStarter deliveries remaining: <b>'+balance.free+'</b>\nVerified deliveries remaining: <b>'+balance.earned+'</b>':'';
-    return {text:title('👤 LUSTFLIX  ·  MY ACCESS')+'\n\nPlan: <b>'+(premium?'💎 Premium':'Free')+'</b>\nVerification: <b>'+verification+'</b>'+credits+'\nDaily limit: <b>'+(premium||!access.limit()?'Unlimited':access.limit())+'</b>',keys:[[btn('🏠 Home','home')]]};
-  }
+  const profile=user=>accountPanel(account(user));
   async function getVideo(chat,user,id){
     const v=d.get('SELECT * FROM videos WHERE id=?',id);
-    if(!v)return panel(chat,{text:'Video unavailable.',keys:[[btn('🎬 Browse','browse')]]});
+    if(!v)return panel(chat,{text:title('⚠️ VIDEO UNAVAILABLE')+'\n\nThis video is no longer in the catalog.',keys:[[btn('🎬 Browse','browse')]]});
     const reservation=access.reserve(user);
     if(!reservation.ok){
       if(reservation.reason==='banned')return panel(chat,{text:'🚫 Access restricted.'});
-      if(reservation.reason==='limit')return panel(chat,{text:title('⏳ DAILY LIMIT')+'\n\nYour free delivery limit has been reached. It resets at 00:00 UTC.',keys:[[btn('👤 My access','profile')]]});
+      if(reservation.reason==='limit')return panel(chat,{text:title('⏳ LUSTFLIX  ·  DAILY LIMIT')+'\n\nYou have reached your delivery limit for today.\nResets at <b>00:00 UTC</b>.',keys:[[btn('👤 My account','profile'),btn('🏠 Home','home')]]});
       try{
         const provider=access.nextProvider(user);
         const link=await verificationLink({d,access,user,bot:me.id,username:me.username,videoId:id,signal,shorten:shortener});
-        return panel(chat,{text:title('🔐 VERIFY ACCESS')+'\n\nProvider: <b>'+html(provider?.name??'Shortener')+'</b>\n\nOpen the verification link and return to this bot. Unlock <b>'+(access.mode()==='count'?access.grant()+' deliveries':access.hours()+' hours of access')+'</b>, shared with all delivery bots.',keys:[[{text:'🔗 Verify access',url:link}],[btn('🏠 Home','home')]]});
-      }catch{return panel(chat,{text:'⚠️ Verification is temporarily unavailable. Please try again later.',keys:[[btn('🔄 Try again','get:'+id)]]});}
+        return panel(chat,verificationPanel({provider:provider?.name,mode:access.mode(),grant:access.grant(),hours:access.hours(),link}));
+      }catch{return panel(chat,{text:title('⚠️ VERIFICATION UNAVAILABLE')+'\n\nPlease try again in a moment.',keys:[[btn('🔄 Try again','get:'+id)],[btn('🏠 Home','home')]]});}
     }
     try{return await call('copyMessage',deliveryPayload(chat,v,hide()));}
     catch(e){access.release(user,reservation);throw e;}
@@ -154,13 +152,13 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
       if(cmd==='/start'&&/^v_[A-Za-z0-9_-]{24}$/.test(args[0]??'')){
         const result=access.redeem(user,me.id,args[0].slice(2));pending.delete(user);
         if(!result)return panel(chat,{text:'⚠️ Verification link expired, already used, or belongs to another user/bot.',keys:[[btn('🏠 Home','home')]]});
-        return panel(chat,{text:title('✅ ACCESS VERIFIED')+'\n\n'+(result.mode==='count'?'You unlocked <b>'+result.credits+' deliveries</b>. Verify again when they are used up.':'Your verification is active until '+new Date(result.until).toISOString().slice(0,16).replace('T',' ')+' UTC.'),keys:[[btn('▶️ Get video','get:'+result.videoId)],[btn('🏠 Home','home')]]});
+        return panel(chat,verifiedPanel(result));
       }
-      if(cmd==='/profile')return panel(chat,profile(user));
-      if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,home());}
-      if(cmd==='/help'){pending.delete(user);return panel(chat,helpView());}
+      if(cmd==='/profile'){pending.delete(user);return panel(chat,profile(user));}
+      if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,home(user,m.from.first_name));}
+      if(cmd==='/help'){pending.delete(user);return panel(chat,helpPanel());}
       if(['/browse','/latest','/random'].includes(cmd)){pending.delete(user);return show(chat,user,cmd==='/random'?'random':'first');}
-      if(cmd==='/search'){if(args.length){pending.delete(user);return show(chat,user,'first',args.join(' '));}if(pending.size>=5000)pending.delete(pending.values().next().value);pending.add(user);return panel(chat,searchView());}
+      if(cmd==='/search'){if(args.length){pending.delete(user);return show(chat,user,'first',args.join(' '));}if(pending.size>=5000)pending.delete(pending.values().next().value);pending.add(user);return panel(chat,searchPanel());}
       if(pending.has(user)&&!cmd.startsWith('/')){pending.delete(user);return show(chat,user,'first',text);}
       return;
     }
@@ -171,11 +169,11 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
     if(!['home','help','search','browse','latest','random','profile','checkjoin'].includes(data)&&!/^nav:(prev|next):\d+$/.test(data)&&!/^get:\d+$/.test(data))return;
     // Recheck membership on delivery; browsing can use a short positive cache.
     if(!await allowed(chat,user,data==='checkjoin'||data.startsWith('get:')))return;
-    if(data==='checkjoin')return panel(chat,home());
-    if(data==='profile')return panel(chat,profile(user),textMid);
-    if(data==='home'){pending.delete(user);return panel(chat,home(),textMid);}
-    if(data==='help')return panel(chat,helpView(),textMid);
-    if(data==='search'){if(pending.size>=5000)pending.delete(pending.values().next().value);pending.add(user);return panel(chat,searchView(),textMid);}
+    if(data==='checkjoin'){pending.delete(user);return panel(chat,home(user,q.from.first_name),textMid);}
+    if(data==='profile'){pending.delete(user);return panel(chat,profile(user),textMid);}
+    if(data==='home'){pending.delete(user);return panel(chat,home(user,q.from.first_name),textMid);}
+    if(data==='help'){pending.delete(user);return panel(chat,helpPanel(),textMid);}
+    if(data==='search'){if(pending.size>=5000)pending.delete(pending.values().next().value);pending.add(user);return panel(chat,searchPanel(),textMid);}
     const s=sessions.get(user);
     if(['browse','latest','random'].includes(data)){
       pending.delete(user);const inCard=data==='random'&&s?.mid===mid;
