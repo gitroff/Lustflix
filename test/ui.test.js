@@ -54,3 +54,14 @@ test('delivery setup paginates all required channels and only offers activation 
  assert.match(second.text,/Archive &lt;9&gt;/);
  assert.ok(second.keys.flat().some(b=>b.callback_data==='admin:da:abc'));
 });
+
+test('admin monetization panel and shortener back button use the new label',async()=>{
+ const {adminPanel,accessPanel,shortenerListPanel}=await import('../src/ui.js');
+ const admin=adminPanel({videos:0,users:0,sources:0});
+ assert.ok(admin.keys.flat().some(b=>b.text==='🤑 Monetization'&&b.callback_data==='admin:monetization'));
+ const view=accessPanel({enabled:true,configured:true,hours:12,limit:0,providerCount:2,mode:'count',free:1,grant:10});
+ assert.match(view.text,/MONETIZATION/);
+ assert.match(view.text,/10 deliveries/);
+ assert.ok(view.keys.flat().some(b=>b.callback_data==='admin:users'));
+ assert.ok(shortenerListPanel([]).keys.flat().some(b=>b.callback_data==='admin:monetization'));
+});

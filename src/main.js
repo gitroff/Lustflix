@@ -257,7 +257,7 @@ async function handleMessage(m){
   if(cmd==='/delivery'){clearSetup();pending.delete(user);return panel(chat,deliveryPanel(delivery.list()));}
   if(cmd==='/users'){pending.delete(user);return panel(chat,usersView());}
   if(cmd==='/user'&&/^\d{1,16}$/.test(arg)){pending.delete(user);return panel(chat,oneUser(arg));}
-  if(cmd==='/access'){shortenerBase=null;shortenerReplaceId=null;pending.delete(user);return panel(chat,accessView());}
+  if(cmd==='/monetization'||cmd==='/access'){shortenerBase=null;shortenerReplaceId=null;pending.delete(user);return panel(chat,accessView());}
   if(cmd==='/forcesub'){pending.delete(user);return panel(chat,forceView());}
   const mode=pending.get(user);
   if((['duration','cycleduration','limit','grant','starter','userfind'].includes(mode)||mode?.startsWith('premium:'))&&text&&!cmd.startsWith('/')){
@@ -387,7 +387,7 @@ async function handleCallback(q){
     const days={p7:7,p30:30,life:-1}[action];
     access.setUser(id,days===undefined?action:'premium',days);return panel(chat,oneUser(id),textMid);
   }
-  if(data==='admin:access'){shortenerBase=null;shortenerReplaceId=null;pending.delete(user);return panel(chat,accessView(),textMid);}
+  if(data==='admin:monetization'||data==='admin:access'){shortenerBase=null;shortenerReplaceId=null;pending.delete(user);return panel(chat,accessView(),textMid);}
   if(data==='admin:verifytoggle'){
     if(!access.enabled()&&!access.configured())throw Error('Configure the shortener API URL first.');
     d.set('verification_enabled',access.enabled()?'off':'on');return panel(chat,accessView(),textMid);
@@ -421,7 +421,7 @@ async function handleCallback(q){
     if(data==='admin:shortener'&&access.providers().length>=30)throw Error('Maximum 30 shorteners.');
     const mode=data.slice(6);if(['grant','starter'].includes(mode)&&!access.canCount())throw Error('Add at least two shorteners first.');shortenerBase=null;shortenerReplaceId=null;pending.set(user,mode);
     const info={shortener:'Send a provider HTTPS API URL template, including <code>{url}</code> where the encoded Telegram deep link goes. Example: <code>https://short.example/api?api=KEY&amp;url={url}</code>. The template is encrypted and never displayed.',duration:'Enter access duration in hours (1–720).',cycleduration:'Enter access duration in hours (1–720).',grant:'Enter deliveries unlocked per successful verification (1–10000). Existing credits remain unchanged.',starter:'Enter one-time free deliveries per user (0–1000). Previously used starter deliveries count towards this allowance.',limit:'Enter maximum free deliveries per UTC day (0 = unlimited).'};
-    return panel(chat,inputPanel('💎 ACCESS SETTINGS',info[mode],true),textMid);
+    return panel(chat,inputPanel('🤑 MONETIZATION SETTINGS',info[mode],true),textMid);
   }
   if(data==='admin:togglelinks'){d.set('hide_videonext_links',hideLinks()?'off':'on');return panel(chat,adminView(),textMid);}
   if(data==='admin:channels'){pending.delete(user);return panel(chat,channelView(),textMid);}
@@ -448,7 +448,7 @@ async function handle(u){
   else if(u.callback_query)await handleCallback(u.callback_query);
 }
 await call('deleteWebhook',{drop_pending_updates:false});
-await call('setMyCommands',{commands:[{command:'start',description:'Admin dashboard'},{command:'admin',description:'Admin controls'},{command:'index',description:'Historical indexing'},{command:'delivery',description:'Manage public delivery bot'},{command:'backup',description:'Save SQLite backup'},{command:'users',description:'Manage user access'},{command:'access',description:'Verification and premium'},{command:'forcesub',description:'Required channels'}]});
+await call('setMyCommands',{commands:[{command:'start',description:'Admin dashboard'},{command:'admin',description:'Admin controls'},{command:'index',description:'Historical indexing'},{command:'delivery',description:'Manage public delivery bot'},{command:'backup',description:'Save SQLite backup'},{command:'users',description:'Manage user access'},{command:'monetization',description:'Shorteners, verification and premium'},{command:'forcesub',description:'Required channels'}]});
 await delivery.restore();
 const timer=setInterval(()=>{pruneAccess();if(d.setting('backup'))backup().catch(e=>console.error('Backup:',e.message));},6*3600000);timer.unref();
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{shutdown=true;void delivery.stop();clearInterval(timer);if(activeId)d.run("UPDATE jobs SET state='paused' WHERE id=? AND state='running'",activeId);});

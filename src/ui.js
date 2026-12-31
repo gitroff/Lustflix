@@ -66,7 +66,7 @@ export function adminPanel({videos,users,sources,dump,backup,state,hideLinks=tru
   return {text:[title('⚙️ LUSTFLIX  ·  ADMIN'),
     '📚 Videos: <b>'+number(videos)+'</b>\n👥 Users: <b>'+number(users)+'</b>\n📁 Archives: <b>'+number(sources)+'</b>',
     '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')+'\n🔗 VideoNext links: <b>'+(hideLinks?'Hidden':'Visible')+'</b>\n🤖 Delivery: <b>'+(delivery.count?number(delivery.online)+' / '+number(delivery.count)+' online':delivery.username?'@'+html(delivery.username)+' · '+html(delivery.state):'Not configured')+'</b>'].join('\n\n'),
-    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🤖 Delivery bots','admin:delivery'),btn('👥 Users','admin:users')],[btn('🔒 Force subscription','admin:force'),btn('💎 Access','admin:access')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
+    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🤖 Delivery bots','admin:delivery'),btn('👥 Users','admin:users')],[btn('🔒 Force subscription','admin:force'),btn('🤑 Monetization','admin:monetization')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
 }
 export function channelsPanel(sources,dump,backup){
   const names=sources.slice(0,15).map((s,i)=>'• '+html(clip(s.title,100))+'  <code>'+html(s.chat)+'</code>');
@@ -106,10 +106,10 @@ export function userPanel(u,usage=0){
       [btn('‹ Users','admin:users')]]};
 }
 export function accessPanel({enabled,configured,hours,limit,providerCount=0,mode='time',free=1,grant=10}){
-  return {text:[title('💎 LUSTFLIX  ·  ACCESS'),
+  return {text:[title('🤑 LUSTFLIX  ·  MONETIZATION'),
     '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ '+number(providerCount)+' configured':'Not configured')+'\n'+(mode==='count'?'📦 Access: <b>'+grant+' deliveries / verification</b>\n🎁 Starter allowance: <b>'+free+'</b>':'⏱ Access duration: <b>'+hours+'h</b>')+'\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
     'Premium bypasses verification and daily quota. Required channels apply to all users.'].join('\n\n'),
-    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Shortener cycle ('+number(providerCount)+')','admin:shorteners')],[...(mode==='time'?[btn('⏱ Duration','admin:duration')]:[]),btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
+    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Shortener cycle ('+number(providerCount)+')','admin:shorteners')],[...(mode==='time'?[btn('⏱ Duration','admin:duration')]:[]),btn('📦 Daily limit','admin:limit')],[btn('💎 Manage premium users','admin:users')],[btn('‹ Admin','admin:home')]]};
 }
 
 
@@ -149,7 +149,7 @@ export function shortenerListPanel(providers,{hours=12,mode='time',free=1,grant=
     'Access mode: <b>'+(countMode?'Delivery count':'Timed')+'</b>\n'+details,
     names.join('\n')||'No shorteners configured.',
     providers.length<2?'Add at least two shorteners to enable delivery-count access.':'After each successful verification, the user advances to the next website. The cycle repeats after the last one.'].join('\n\n'),
-    keys:[...controls,...providers.map((p,i)=>[btn((i+1)+'. '+clip(p.name,45),'admin:sp:'+p.id)]),[btn('➕ Add website','admin:shortenerbase'),btn('⚙️ Add custom','admin:shortener')],[btn('‹ Access','admin:access')]]};
+    keys:[...controls,...providers.map((p,i)=>[btn((i+1)+'. '+clip(p.name,45),'admin:sp:'+p.id)]),[btn('➕ Add website','admin:shortenerbase'),btn('⚙️ Add custom','admin:shortener')],[btn('‹ Monetization','admin:monetization')]]};
 }
 export function shortenerProviderPanel(provider,index){
   return {text:title('🔗 SHORTENER SETTINGS')+'\n\nPosition: <b>'+index+'</b>\nWebsite: <b>'+html(provider.name)+'</b>\nAPI key: 🔒 Encrypted',
