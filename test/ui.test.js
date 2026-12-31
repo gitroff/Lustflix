@@ -1,0 +1,43 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {catalogPanel,homePanel,adminPanel,indexPanel,channelsPanel,progress,clip,duration,size} from '../src/ui.js';
+const row={id:7,title:'A < B & "example"',size:1073741824,duration:125};
+test('catalog HTML escapes text and disables unavailable navigation',()=>{
+ const p=catalogPanel({row,position:1,total:2},'<query>');
+ assert.match(p.caption,/A &lt; B &amp; &quot;example&quot;/);
+ assert.match(p.caption,/&lt;query&gt;/);
+ assert.match(p.caption,/02:05/);
+ assert.match(p.caption,/1.00 GiB/);
+ assert.equal(p.keys[1][0].callback_data,'noop');
+ assert.equal(p.keys[1][2].callback_data,'nav:next:7');
+ const last=catalogPanel({row,position:2,total:2});
+ assert.equal(last.keys[1][0].callback_data,'nav:prev:7');
+ assert.equal(last.keys[1][2].callback_data,'noop');
+});
+test('long Unicode captions fit Telegram caption limit, even with HTML entities',()=>{
+ const p=catalogPanel({row:{...row,title:'🔹<&'.repeat(1000)},position:1,total:10},'🔹'.repeat(1000));
+ const visible=p.caption.replace(/<[^>]+>/g,'').replace(/&(?:lt|gt|amp|quot);/g,'x');
+ assert.ok(visible.length<=1024);
+ assert.equal(clip('hello',5),'hello');
+ assert.ok(!clip('😀😀😀',4).includes('\uFFFD'));
+});
+test('admin menu only appears for owner',()=>{
+ assert.ok(homePanel(10,true).keys.flat().some(b=>b.callback_data==='admin:home'));
+ assert.ok(!homePanel(10,false).keys.flat().some(b=>b.callback_data.startsWith('admin:')));
+ assert.match(adminPanel({videos:5,users:2,sources:1,state:'running'}).text,/Running/);
+});
+test('index controls depend on job state and progress is bounded',()=>{
+ const j={first:1,last:100,next:51,indexed:20,duplicates:0,skipped:0,errors:0,state:'running',reason:'<test>'};
+ const p=indexPanel(j);
+ assert.match(p.text,/50.0%/);
+ assert.match(p.text,/&lt;test&gt;/);
+ assert.ok(p.keys.flat().some(b=>b.callback_data==='admin:pause'));
+ assert.ok(indexPanel({...j,state:'paused'}).keys.flat().some(b=>b.callback_data==='admin:resume'));
+ assert.ok(!indexPanel({...j,state:'complete'}).keys.flat().some(b=>b.callback_data==='admin:stop'));
+ assert.equal(progress(110,100).pct,'100.0%');
+});
+test('channel settings escape names',()=>{
+ const p=channelsPanel([{title:'<archive>',chat:'-1001'}],'-1002',null);
+ assert.match(p.text,/&lt;archive&gt;/);
+ assert.ok(p.keys.flat().some(b=>b.callback_data==='admin:backupchannel'));
+});

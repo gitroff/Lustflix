@@ -41,3 +41,7 @@ The bot creates consistent SQLite snapshots every six hours or via `/backup`. It
 ### Indexing rate limits
 
 The indexer uses one forwardMessage request at a time. Message-creating and editing requests to a single destination are spaced at least 1,050 ms between dispatches (about 57 successful forwards/minute on a fast connection), rather than sleeping after each response. Explicit missing-message errors are probed at most four times per second; these do not create posts. Other outgoing API requests share a 50 ms dispatch interval (20 requests/sec), excluding long polling. Telegram 429 responses impose the full server-requested retry_after plus a one-second margin on subsequent outgoing requests, including when retries are exhausted. The worker pauses on exhausted errors without advancing its checkpoint. A long flood cooldown can delay other outgoing bot commands; throughput is not guaranteed, and Telegram may impose stricter dynamic limits.
+
+### Telegram interface
+
+The home screen shows the catalog count and browsing shortcuts. Catalog cards display formatted metadata, progress, and boundary-aware navigation; random selection from an open card updates that card. The owner-only Admin panel provides manual status refresh, state-aware index controls, backup, and interactive archive/dump/backup channel configuration. Text panels edit in place where Telegram supports it. Home from a photo card opens a text message; catalog and indexing do not use periodic Telegram edits.
