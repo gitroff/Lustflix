@@ -1,7 +1,7 @@
 import { openDb } from './db.js';
 import { deliveryManager,validToken,requiredDeliveryChannels,inspectDelivery } from './delivery.js';
 import {randomBytes} from 'node:crypto';
-import { accessStore } from './access.js';
+import { accessStore,normalizeShortenerBase,buildShortenerTemplate,shortenUrl } from './access.js';
 import { btn,html,clip,number,title,indexPanel,adminPanel,channelsPanel,cancelKeys,deliveryPanel,botPanel,forcePanel,usersPanel,userPanel,accessPanel,deliverySetupPanel } from './ui.js';
 import { telegram,sleep,isMissingForward } from './telegram.js';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
@@ -41,6 +41,7 @@ if(process.env.BACKUP_CHAT_ID)d.set('backup',process.env.BACKUP_CHAT_ID);
 d.run("UPDATE jobs SET state='paused' WHERE state='running'");
 const send=(chat,text,keyboard)=>call('sendMessage',{chat_id:chat,text,...(keyboard?{reply_markup:{inline_keyboard:keyboard}}:{})});
 const sessions=new Map(), pending=new Map();
+let shortenerBase=null;
 const trim=(s,max)=>Array.from(s).slice(0,max).join('');
 const isOwner=id=>String(id)===owner;
 const chatId=m=>String(m.chat.id);
@@ -230,22 +231,33 @@ async function handleMessage(m){
     s.token=text.trim();s.report=null;s.error='';pending.delete(user);
     return setupView(chat,s);
   }
+  const shortenerMode=pending.get(user);
+  if(['shortenerbase','shortenerkey','shortener'].includes(shortenerMode)&&text&&!cmd.startsWith('/')){
+    await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
+    if(shortenerMode==='shortenerbase'){
+      try{shortenerBase=normalizeShortenerBase(text.trim());pending.set(user,'shortenerkey');
+        return panel(chat,inputPanel('🔑 SHORTENER · STEP 2/2','Base URL accepted. Now send your API key from the shortener website. The key is encrypted and never displayed.',true));}
+      catch{return panel(chat,inputPanel('⚠️ SHORTENER · STEP 1/2','Enter a public HTTPS base URL or API endpoint, e.g. <code>https://short.example</code> or <code>https://short.example/api</code>.',true));}
+    }
+    if(shortenerMode==='shortenerkey'){
+      if(!shortenerBase){pending.set(user,'shortenerbase');return panel(chat,inputPanel('🔗 SHORTENER · STEP 1/2','Send the provider base URL or API endpoint again.',true));}
+      try{access.setTemplate(buildShortenerTemplate(shortenerBase,text.trim()));shortenerBase=null;pending.delete(user);return panel(chat,accessView());}
+      catch{return panel(chat,inputPanel('⚠️ SHORTENER · STEP 2/2','The API key or generated URL is invalid. Enter the API key again, or cancel to change the base URL.',true));}
+    }
+    try{access.setTemplate(text.trim());shortenerBase=null;pending.delete(user);return panel(chat,accessView());}
+    catch{return panel(chat,inputPanel('⚠️ SHORTENER API','Invalid template. Enter a public HTTPS API URL containing <code>{url}</code> as the destination placeholder.',true));}
+  }
   if(validToken(text.trim())){
     await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
     return panel(chat,{text:'Open Admin → Delivery bot to add or replace a token.',keys:[[btn('🤖 Delivery bot','admin:delivery')]]});
   }
-  if(cmd==='/start'||cmd==='/cancel'){clearSetup();pending.delete(user);return panel(chat,adminView());}
+  if(cmd==='/start'||cmd==='/cancel'){shortenerBase=null;clearSetup();pending.delete(user);return panel(chat,adminView());}
   if(cmd==='/delivery'){clearSetup();pending.delete(user);return panel(chat,deliveryPanel(delivery.list()));}
   if(cmd==='/users'){pending.delete(user);return panel(chat,usersView());}
   if(cmd==='/user'&&/^\d{1,16}$/.test(arg)){pending.delete(user);return panel(chat,oneUser(arg));}
-  if(cmd==='/access'){pending.delete(user);return panel(chat,accessView());}
+  if(cmd==='/access'){shortenerBase=null;pending.delete(user);return panel(chat,accessView());}
   if(cmd==='/forcesub'){pending.delete(user);return panel(chat,forceView());}
   const mode=pending.get(user);
-  if(mode==='shortener'&&text&&!cmd.startsWith('/')){
-    await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
-    try{access.setTemplate(text.trim());pending.delete(user);return panel(chat,accessView());}
-    catch{return panel(chat,inputPanel('⚠️ SHORTENER API','Invalid template. Enter a public HTTPS API URL containing <code>{url}</code> as the destination placeholder.',true));}
-  }
   if((mode==='duration'||mode==='limit'||mode?.startsWith('premium:')||mode==='userfind')&&text&&!cmd.startsWith('/')){
     const n=Number(text.trim());
     if(mode==='userfind'){if(!/^\d{1,16}$/.test(text.trim()))throw Error('Enter a Telegram user ID.');pending.delete(user);return panel(chat,oneUser(text.trim()));}
@@ -312,7 +324,7 @@ async function handleCallback(q){
     const first=data==='idx:new'?coveredThrough(o.chat)+1:1;
     newJob(o.chat,first,o.mid);sessions.delete('index:'+user);return panel(chat,status(),textMid);
   }
-  if(data==='admin:home'){clearSetup();pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
+  if(data==='admin:home'){shortenerBase=null;clearSetup();pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
   if(data==='admin:delivery'){clearSetup();pending.delete(user);return panel(chat,deliveryPanel(delivery.list()),textMid);}
   if(data.startsWith('admin:bot:')){
     const bot=delivery.list().find(b=>b.id===data.slice(10));if(!bot)throw Error('Delivery bot not found.');return panel(chat,botPanel(bot),textMid);
@@ -370,13 +382,23 @@ async function handleCallback(q){
     const days={p7:7,p30:30,life:-1}[action];
     access.setUser(id,days===undefined?action:'premium',days);return panel(chat,oneUser(id),textMid);
   }
-  if(data==='admin:access'){pending.delete(user);return panel(chat,accessView(),textMid);}
+  if(data==='admin:access'){shortenerBase=null;pending.delete(user);return panel(chat,accessView(),textMid);}
   if(data==='admin:verifytoggle'){
     if(!access.enabled()&&!access.configured())throw Error('Configure the shortener API URL first.');
     d.set('verification_enabled',access.enabled()?'off':'on');return panel(chat,accessView(),textMid);
   }
+  if(data==='admin:shortenerbase'){
+    shortenerBase=null;pending.set(user,'shortenerbase');
+    return panel(chat,inputPanel('🔗 SHORTENER · STEP 1/2','Send the base URL from your provider. Example: <code>https://short.example</code>. If it supplies a specific API endpoint, send that URL instead. The bot will ask for your API key next.',true),textMid);
+  }
+  if(data==='admin:shortenertest'){
+    if(!access.configured())throw Error('Configure the shortener first.');
+    let ok=false;
+    try{await shortenUrl(access.template(),'https://t.me/'+me.username+'?start=shortener_test');ok=true;}catch{}
+    return panel(chat,{text:title('🧪 SHORTENER API TEST')+'\n\n'+(ok?'✅ Provider returned a valid shortened URL.':'❌ Could not create a shortened URL. Check the provider endpoint and API key.'),keys:[[btn('‹ Access','admin:access')]]},textMid);
+  }
   if(['admin:shortener','admin:duration','admin:limit'].includes(data)){
-    const mode=data.slice(6);pending.set(user,mode);
+    const mode=data.slice(6);shortenerBase=null;pending.set(user,mode);
     const info={shortener:'Send a provider HTTPS API URL template, including <code>{url}</code> where the encoded Telegram deep link goes. Example: <code>https://short.example/api?api=KEY&amp;url={url}</code>. The template is encrypted and never displayed.',duration:'Enter access duration in hours (1–720).',limit:'Enter maximum free deliveries per UTC day (0 = unlimited).'};
     return panel(chat,inputPanel('💎 ACCESS SETTINGS',info[mode],true),textMid);
   }

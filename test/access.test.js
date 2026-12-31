@@ -71,3 +71,19 @@ test('public bot gates actual delivery and shared verification unlocks second bo
  a.setUser('42','ban');await two.handle(cb);assert.equal(calls.filter(x=>x.m==='copyMessage').length,2);
  await one.stop();await two.stop();d.db.close();
 });
+
+test('base URL and separate API key generate compatible encoded template',async()=>{
+ const {buildShortenerTemplate,normalizeShortenerBase}=await import('../src/access.js');
+ assert.equal(normalizeShortenerBase('short.example'),'https://short.example/api');
+ const t=buildShortenerTemplate('https://short.example','abc&def+ghi');
+ assert.equal(t,'https://short.example/api?api=abc%26def%2Bghi&url={url}');
+ const custom=buildShortenerTemplate('https://short.example/custom?format=json','key');
+ assert.match(custom,/\/custom\?format=json&api=key&url=\{url\}$/);
+ const target='https://t.me/sample_bot?start=v_xyz';
+ await shortenUrl(t,target,async url=>{
+  const parsed=new URL(url);assert.equal(parsed.searchParams.get('api'),'abc&def+ghi');assert.equal(parsed.searchParams.get('url'),target);
+  return new Response(JSON.stringify({shortenedUrl:'https://short.example/x'}));
+ });
+ assert.throws(()=>buildShortenerTemplate('https://short.example',''));
+ assert.throws(()=>buildShortenerTemplate('http://short.example','key'));
+});

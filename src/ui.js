@@ -109,7 +109,7 @@ export function accessPanel({enabled,configured,hours,limit}){
   return {text:[title('💎 LUSTFLIX  ·  ACCESS'),
     '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ Configured':'Not configured')+'\n⏱ Access duration: <b>'+hours+'h</b>\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
     'Premium bypasses verification and daily quota. Required channels apply to all users.'].join('\n\n'),
-    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Set API URL','admin:shortener'),btn('⏱ Duration','admin:duration')],[btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
+    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Set shortener','admin:shortenerbase'),btn('⚙️ Custom template','admin:shortener')],[btn('⏱ Duration','admin:duration'),btn('📦 Daily limit','admin:limit')],...(configured?[[btn('🧪 Test API','admin:shortenertest')]]:[]),[btn('‹ Admin','admin:home')]]};
 }
 
 

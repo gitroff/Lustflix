@@ -68,6 +68,27 @@ function safeHttps(raw){
   if(h==='localhost'||h.endsWith('.local')||h.endsWith('.internal')||h.startsWith('[')||/^\d+(?:\.\d+){3}$/.test(h)||!h.includes('.'))throw Error('Use a public HTTPS provider hostname.');
   return u;
 }
+export function normalizeShortenerBase(raw){
+  const text=String(raw??'').trim();
+  if(!text||text.length>1500||/\s/.test(text))throw Error('Invalid provider base URL.');
+  const base=safeHttps(/^[a-z][a-z0-9+.-]*:\/\//i.test(text)?text:'https://'+text);
+  if(base.hash||text.includes('{url}'))throw Error('Enter only the base URL or API endpoint.');
+  if(base.pathname==='/')base.pathname='/api';
+  // Keys and destinations are supplied in the next step, never copied from base input.
+  base.searchParams.delete('api');base.searchParams.delete('url');
+  return base.href;
+}
+export function buildShortenerTemplate(baseUrl,apiKey){
+  const key=String(apiKey??'').trim();
+  if(!key||key.length>512||/\s/.test(key))throw Error('Invalid API key.');
+  const endpoint=new URL(normalizeShortenerBase(baseUrl));
+  const marker='lustflixdestinationmarker';
+  endpoint.searchParams.set('api',key);
+  endpoint.searchParams.set('url',marker);
+  const template=endpoint.href.replace(/([?&]url=)lustflixdestinationmarker(?=&|$)/,'$1{url}');
+  validateTemplate(template);
+  return template;
+}
 export function validateTemplate(raw){
   if(typeof raw!=='string'||raw.length>2048||!raw.includes('{url}'))throw Error('API URL must contain the {url} placeholder.');
   const marker='lustflix-placeholder-marker';
