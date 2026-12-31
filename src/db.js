@@ -37,6 +37,7 @@ export function openDb(path) {
       indexed INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0, duplicates INTEGER DEFAULT 0, errors INTEGER DEFAULT 0,
       reason TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, seen INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS delivery_photos(bot_id TEXT NOT NULL, chat TEXT NOT NULL, photo_mid INTEGER NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(bot_id,chat,photo_mid));
   `);
   const run=(s,...a)=>db.prepare(s).run(...a);
   const get=(s,...a)=>db.prepare(s).get(...a);

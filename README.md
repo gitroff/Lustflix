@@ -10,7 +10,7 @@ Copy `.env.example` to `.env`, configure `BOT_TOKEN` and `OWNER_ID`, then run:
 npm start
 ```
 
-Run `npm test` for database tests. Use one process per bot token.
+Run `npm test` for database and bot tests. `BOT_TOKEN` is the owner-only main bot. One process runs both bots; do not run either token in another polling process.
 
 ## Configure in Telegram
 
@@ -19,12 +19,22 @@ Run `npm test` for database tests. Use one process per bot token.
 3. Send `/setbackup` and forward a post from the backup channel.
 4. Send `/index` and forward the latest archive post. Choose **Index All** or **Index New** where available. A custom range can be entered as `-1001234567890 1 5000`.
 5. Use `/admin` for progress, pause, resume, stop and backup. Use `/addchannel` for live ingestion without a historical job.
+6. Create a second bot in BotFather. Add it as admin to all archive channels and the dump channel (with permission to post in the dump). It does not need access to the backup channel.
+7. In the main bot, open `/delivery` → **Add bot** and send the second bot token in the private admin chat. Then open the public bot and send `/start`.
 
 The historical worker uses individual Bot API forwardMessage calls to read media metadata into the dump channel; it does not download videos. The source must be forwardable. Pairing requires matching normalized captions and a maximum six-message gap; unmatched posts remain in the database. Forwarded dump posts remain in the dump channel. Jobs checkpoint each scanned message and pause on recoverable errors; resume manually after restarting. Progress is refreshed manually. Video identity uses Telegram file_unique_id.
 
-## Catalog
+## Public catalog
 
-`/start`, `/browse`, `/latest`, `/search [keywords]`, `/random`. Catalog cards edit the same media message on navigation, and Get Video copies the original archive post. Search uses SQLite FTS5. Admin controls are owner-only.
+All user-facing browsing and delivery now takes place in the separate delivery bot. `/start`, `/browse`, `/latest`, `/search [keywords]`, `/random`. Catalog cards edit the same media message on navigation, and Get Video copies the original archive post. Search uses SQLite FTS5. Admin controls are owner-only and exist only in the main bot.
+
+### Replace the delivery bot
+
+Use `/delivery` → **Replace bot**. Grant the replacement bot access to the archive and dump channels before submitting its token. The candidate is validated before the previous delivery bot is stopped. On success the new bot uses the existing database immediately; no reindex or server restart is needed. Existing users must open the new bot username. Disconnect stops public polling without deleting catalog data.
+
+Telegram file IDs are bot-specific. On the first browse of a thumbnail, the public bot forwards the original image to the private dump channel and stores its own file ID in SQLite, scoped to its bot ID. Further views reuse that ID, and a replacement bot builds its own cache lazily. Video delivery uses copyMessage from the original archive, without video downloads. Both bots share destination pacing so their activity in the dump channel is coordinated. Add the delivery bot to newly configured archive channels as well.
+
+The delivery token is encrypted in SQLite using AES-256-GCM with a key derived from the main bot token. The main bot attempts to delete the token message after receiving it, and never displays the token. Auto-start after restart restores the encrypted configuration; changing the main bot token requires re-entering the delivery token. Keep the backup channel private. Restoring an older backup may restore an older delivery configuration.
 
 ## Backup
 

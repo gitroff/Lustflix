@@ -48,3 +48,11 @@ test('cooldown survives the final exhausted retry',async()=>{
   await tg.call('sendMessage',{chat_id:'55',text:'x'});
   assert.deepEqual(calls.map(c=>c.at),[0,3000,6000,9000,12000,15000]);
 });
+
+test('both bots coordinate dispatches to the shared dump channel',async()=>{
+  let now=0;const calls=[];const chatSchedule=new Map();
+  const opts={chatSchedule,now:()=>now,delay:async ms=>{now+=ms;},fetcher:async()=>{calls.push(now);return {json:async()=>({ok:true,result:{}})};}};
+  const main=telegram('main',opts),delivery=telegram('delivery',opts);
+  await forward(main);await forward(delivery);await forward(main);
+  assert.deepEqual(calls,[0,1050,2100]);
+});

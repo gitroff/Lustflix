@@ -1,6 +1,6 @@
 import { openDb } from './db.js';
-import { deliveryPayload,filterCaption } from './captions.js';
-import { btn,html,clip,number,title,homePanel,catalogPanel,indexPanel,adminPanel,channelsPanel,cancelKeys } from './ui.js';
+import { deliveryManager,validToken } from './delivery.js';
+import { btn,html,clip,number,title,indexPanel,adminPanel,channelsPanel,cancelKeys,deliveryPanel } from './ui.js';
 import { telegram,sleep,isMissingForward } from './telegram.js';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { mkdir,readFile,writeFile,rename,rm,stat } from 'node:fs/promises';
@@ -8,7 +8,8 @@ import { resolve } from 'node:path';
 
 const token=process.env.BOT_TOKEN,owner=String(process.env.OWNER_ID??'');
 if(!token||!/^\d+$/.test(owner))throw Error('BOT_TOKEN and numeric OWNER_ID are required.');
-const api=telegram(token), call=(m,p)=>api.call(m,p);
+const chatSchedule=new Map();
+const api=telegram(token,{chatSchedule}), call=(m,p)=>api.call(m,p);
 const dir=resolve(process.env.DATA_DIR??'./data'), path=resolve(dir,'catalog.sqlite');
 await mkdir(dir,{recursive:true});
 const exists=async p=>stat(p).then(()=>true,()=>false);
@@ -41,10 +42,9 @@ const chatId=m=>String(m.chat.id);
 const getOrigin=m=>m.forward_origin?.type==='channel'?{chat:String(m.forward_origin.chat.id),title:m.forward_origin.chat.title,mid:m.forward_origin.message_id}:null;
 const latestJob=()=>d.get('SELECT * FROM jobs ORDER BY id DESC LIMIT 1');
 const countVideos=()=>d.get('SELECT COUNT(*) n FROM videos').n;
-const home=user=>homePanel(countVideos(),isOwner(user));
 const status=()=>indexPanel(latestJob(),d.get('SELECT count(*) n FROM posts p WHERE NOT EXISTS(SELECT 1 FROM videos v WHERE v.chat=p.chat AND (v.video_mid=p.mid OR v.photo_mid=p.mid))').n);
 const hideLinks=()=>d.setting('hide_videonext_links')!=='off';
-const adminView=()=>adminPanel({videos:countVideos(),users:d.get('SELECT COUNT(*) n FROM users').n,sources:d.get('SELECT COUNT(*) n FROM sources').n,dump:d.setting('dump'),backup:d.setting('backup'),state:latestJob()?.state,hideLinks:hideLinks()});
+const adminView=()=>adminPanel({videos:countVideos(),users:d.get('SELECT COUNT(*) n FROM users').n,sources:d.get('SELECT COUNT(*) n FROM sources').n,dump:d.setting('dump'),backup:d.setting('backup'),state:latestJob()?.state,hideLinks:hideLinks(),delivery:delivery.status});
 const channelView=()=>channelsPanel(d.all('SELECT * FROM sources ORDER BY title'),d.setting('dump'),d.setting('backup'));
 async function panel(chat,view,messageId=null){
   const body={chat_id:chat,text:view.text,parse_mode:'HTML',reply_markup:{inline_keyboard:view.keys??[]}};
@@ -55,7 +55,6 @@ async function panel(chat,view,messageId=null){
   return call('sendMessage',body);
 }
 const inputPanel=(heading,instructions,admin=false)=>({text:title(heading)+'\n\n'+instructions,keys:cancelKeys(admin)});
-const searchPanel=()=>inputPanel('🔍 LUSTFLIX  ·  SEARCH','Send a title or keyword.');
 const indexPrompt=()=>inputPanel('📥 NEW INDEX','Forward the latest archive post, or send a channel ID, first message ID and last message ID.',true);
 const setupPrompt=kind=>inputPanel('📁 CHANNEL SETUP','Forward a post or send the channel ID for the <b>'+html(kind)+'</b> channel.',true);
 let worker=null, activeId=null, shutdown=false;
@@ -136,24 +135,6 @@ async function backup(){
   })().finally(()=>backupTask=null);
   return backupTask;
 }
-async function show(chat,user,direction='first',query='',anchor=0,messageId=null){
-  const result=d.browse(query,anchor,direction);
-  if(!result.row){
-    if(!messageId)await panel(chat,{text:title('🔍 LUSTFLIX')+'\n\nNo matching videos'+(query?' for <b>'+html(clip(filterCaption(query,hideLinks()),100))+'</b>':'')+'.',keys:[[btn('🔍 Search again','search'),btn('🏠 Home','home')]]});
-    return;
-  }
-  const {row}=result;
-  const {caption,keys}=catalogPanel(result,query,hideLinks());
-  const markup={inline_keyboard:keys};
-  const media={type:'photo',media:row.photo_file,caption,parse_mode:'HTML'};
-  if(messageId){
-    try{await call('editMessageMedia',{chat_id:chat,message_id:messageId,media,reply_markup:markup});}
-    catch(e){if(!/message is not modified/i.test(e.message))throw e;}
-  }else{
-    const msg=await call('sendPhoto',{chat_id:chat,photo:row.photo_file,caption,parse_mode:'HTML',reply_markup:markup});messageId=msg.message_id;
-  }
-  sessions.set(user,{query,mid:messageId});
-}
 async function validateChannel(ref){
   const c=await call('getChat',{chat_id:ref});
   if(c.type!=='channel')throw Error('Use a channel.');
@@ -161,7 +142,8 @@ async function validateChannel(ref){
   if(!['administrator','creator'].includes(membership.status))throw Error('Make the bot an administrator in that channel.');
   return c;
 }
-let me=await call('getMe');
+const me=await call('getMe');
+const delivery=deliveryManager({d,master:token,mainId:me.id,chatSchedule});
 async function configure(kind,ref){
   const c=await validateChannel(ref);
   if(kind==='source'){
@@ -174,13 +156,22 @@ async function configure(kind,ref){
   return c.title??String(c.id);
 }
 async function handleMessage(m){
-  if(m.chat.type!=='private'||!m.from)return;
-  const chat=chatId(m),user=String(m.from.id),admin=isOwner(user);
-  d.run('INSERT INTO users VALUES(?,?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen',user,Date.now());
+  if(m.chat.type!=='private'||!m.from||!isOwner(m.from.id))return;
+  const chat=chatId(m),user=String(m.from.id),admin=true;
   const text=m.text??'', [cmd,...args]=text.trim().split(/\s+/), arg=args.join(' ');
-  if(cmd==='/start'){pending.delete(user);return panel(chat,home(user));}
-  if(['/browse','/latest','/random'].includes(cmd)){pending.delete(user);return show(chat,user,cmd==='/random'?'random':'first');}
-  if(cmd==='/search'){if(arg){pending.delete(user);return show(chat,user,'first',arg);}pending.set(user,'search');return panel(chat,searchPanel());}
+  // Never store or echo a token as a search, channel ID, or caption.
+  if(pending.get(user)==='delivery'&&text&&!cmd.startsWith('/')){
+    await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
+    try{const bot=await delivery.activate(text.trim());pending.delete(user);
+      return panel(chat,{text:title('✅ DELIVERY BOT CONNECTED')+'\n\n@'+html(bot.username)+' is running.\nThe catalog is shared automatically.',keys:[[btn('‹ Admin','admin:home')]]});
+    }catch(e){return panel(chat,{text:title('⚠️ DELIVERY SETUP')+'\n\n'+html(clip(e.message,300)),keys:[[btn('✖ Cancel','admin:home')]]});}
+  }
+  if(validToken(text.trim())){
+    await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
+    return panel(chat,{text:'Open Admin → Delivery bot to add or replace a token.',keys:[[btn('🤖 Delivery bot','admin:delivery')]]});
+  }
+  if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,adminView());}
+  if(cmd==='/delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.status));}
   if(admin){
     if(cmd==='/admin'||cmd==='/stats'){pending.delete(user);return panel(chat,adminView());}
     if(cmd==='/backup')return send(chat,'Backup saved and pinned: #'+await backup());
@@ -194,7 +185,6 @@ async function handleMessage(m){
     if(cmd==='/pause'||cmd==='/stopindex'||cmd==='/resume'){await control(cmd==='/pause'?'pause':cmd==='/resume'?'resume':'stop');return panel(chat,status());}
   }
   const action=pending.get(user);
-  if(action==='search'&&text){pending.delete(user);return show(chat,user,'first',text);}
   if(admin){
     const origin=getOrigin(m);
     if(['source','dump','backup'].includes(action)){
@@ -226,36 +216,24 @@ async function control(action){
 }
 async function handleCallback(q){
   const user=String(q.from.id),chat=q.message?.chat.id,mid=q.message?.message_id,data=q.data??'';
+  if(!chat||q.message.chat.type!=='private'||!isOwner(user))return;
   await call('answerCallbackQuery',{callback_query_id:q.id}).catch(()=>{});
-  if(!chat||q.message.chat.type!=='private')return;
-  if(data==='noop')return;
   const textMid=q.message.text?mid:null;
-  if(data==='home'){pending.delete(user);return panel(chat,home(user),textMid);}
-  if(data==='help')return panel(chat,{text:title('ℹ️ LUSTFLIX  ·  HELP')+'\n\n🎬 Browse or search for videos.\n‹ › Move between catalog entries.\n▶️ Get video delivers the selected file.\n🎲 Random selects a random entry.',keys:[[btn('🏠 Home','home')]]},textMid);
-  if(['browse','latest','random'].includes(data)){
-    pending.delete(user);
-    const session=sessions.get(user);
-    const inCard=data==='random'&&session?.mid===mid;
-    return show(chat,user,data==='random'?'random':'first',inCard?session.query:'',0,inCard?mid:null);
-  }
-  if(data==='search'){pending.set(user,'search');return panel(chat,searchPanel(),textMid);}
-  if(data.startsWith('nav:')){
-    const [,direction,id]=data.split(':'),s=sessions.get(user);
-    if(!s||s.mid!==mid)return send(chat,'Catalog session expired. Use /browse or /search.');
-    pending.delete(user);return show(chat,user,direction,s.query,Number(id),mid);
-  }
-  if(data.startsWith('get:')){
-    const v=d.get('SELECT * FROM videos WHERE id=?',Number(data.split(':')[1]));
-    if(v)return call('copyMessage',deliveryPayload(chat,v,hideLinks()));
-    return send(chat,'Video unavailable.');
-  }
-  if(!isOwner(user))return;
+  if(data==='noop')return;
+  if(data==='home')return panel(chat,adminView(),textMid);
   if(data.startsWith('idx:')){
     const o=sessions.get('index:'+user);if(!o||o.promptMid!==mid)throw Error('Forward the source post again.');
     const first=data==='idx:new'?coveredThrough(o.chat)+1:1;
     newJob(o.chat,first,o.mid);sessions.delete('index:'+user);return panel(chat,status(),textMid);
   }
   if(data==='admin:home'){pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
+  if(data==='admin:delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.status),textMid);}
+  if(data==='admin:deliveryset'){
+    pending.set(user,'delivery');
+    return panel(chat,inputPanel('🤖 DELIVERY BOT','Send the new bot token from BotFather in this private chat. Add that bot as admin in every archive and the dump channel first. Your current delivery bot stays active if verification fails.',true),textMid);
+  }
+  if(data==='admin:deliveryremove')return panel(chat,{text:title('⚠️ DISCONNECT BOT')+'\n\nStop public delivery? Indexed files and backups will remain intact.',keys:[[btn('Disconnect','admin:deliveryconfirm'),btn('Cancel','admin:delivery')]]},textMid);
+  if(data==='admin:deliveryconfirm'){await delivery.disconnect();return panel(chat,deliveryPanel(delivery.status),textMid);}
   if(data==='admin:togglelinks'){d.set('hide_videonext_links',hideLinks()?'off':'on');return panel(chat,adminView(),textMid);}
   if(data==='admin:channels'){pending.delete(user);return panel(chat,channelView(),textMid);}
   if(['admin:source','admin:dump','admin:backupchannel'].includes(data)){
@@ -281,9 +259,10 @@ async function handle(u){
   else if(u.callback_query)await handleCallback(u.callback_query);
 }
 await call('deleteWebhook',{drop_pending_updates:false});
-await call('setMyCommands',{commands:[{command:'start',description:'Open catalog'},{command:'browse',description:'Browse videos'},{command:'search',description:'Search by title'},{command:'latest',description:'Latest videos'},{command:'random',description:'Random video'},{command:'admin',description:'Admin controls'}]});
+await call('setMyCommands',{commands:[{command:'start',description:'Admin dashboard'},{command:'admin',description:'Admin controls'},{command:'index',description:'Historical indexing'},{command:'delivery',description:'Manage public delivery bot'},{command:'backup',description:'Save SQLite backup'}]});
+await delivery.restore();
 const timer=setInterval(()=>{if(d.setting('backup'))backup().catch(e=>console.error('Backup:',e.message));},6*3600000);timer.unref();
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{shutdown=true;clearInterval(timer);if(activeId)d.run("UPDATE jobs SET state='paused' WHERE id=? AND state='running'",activeId);});
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{shutdown=true;void delivery.stop();clearInterval(timer);if(activeId)d.run("UPDATE jobs SET state='paused' WHERE id=? AND state='running'",activeId);});
 console.log('Lustflix started as @'+me.username);
 let offset=Number(d.setting('offset')??0);
 while(!shutdown){
@@ -295,4 +274,4 @@ while(!shutdown){
     }
   }catch(e){console.error('Polling:',e.message);await sleep(e.code===429?Math.max(2000,(Number(e.retryAfter)||5)*1000+1000):2000);}
 }
-await worker;await backupTask;d.db.close();
+await delivery.stop();await worker;await backupTask;d.db.close();

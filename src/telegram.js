@@ -1,3 +1,4 @@
+import {setTimeout as abortableDelay} from 'node:timers/promises';
 export const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export class TelegramError extends Error {
   constructor(code,description,retryAfter){super(description);this.code=code;this.retryAfter=retryAfter;}
@@ -10,11 +11,11 @@ const chatMethods=new Set(['sendMessage','sendPhoto','sendDocument','sendVideo',
 const chatInterval=1050;
 const globalInterval=50;
 const missingInterval=250;
-export function telegram(token,{fetcher=fetch,now=()=>performance.now(),delay=sleep}={}) {
+export function telegram(token,{fetcher=fetch,now=()=>performance.now(),delay=sleep,chatSchedule=new Map()}={}) {
   const base='https://api.telegram.org/bot'+token+'/';
   let tail=Promise.resolve();
   let floodUntil=0,nextGlobal=0;
-  const nextChat=new Map();
+  const nextChat=chatSchedule;
   async function request(method,body,signal) {
     let response;
     try { response=await fetcher(base+method,{method:'POST',body:body instanceof FormData?body:JSON.stringify(body),headers:body instanceof FormData?{}:{'Content-Type':'application/json'},signal:signal??AbortSignal.timeout(65000)}); }
@@ -28,11 +29,15 @@ export function telegram(token,{fetcher=fetch,now=()=>performance.now(),delay=sl
     const id=body instanceof FormData?body.get('chat_id'):body.chat_id;
     return id==null?null:String(id);
   }
-  async function outgoing(method,body) {
+  async function outgoing(method,body,signal) {
     const chat=destination(method,body);
     for(let attempt=0;;attempt++){
-      const due=Math.max(nextGlobal,floodUntil,chat===null?0:(nextChat.get(chat)??0));
-      let wait=due-now();while(wait>0){await delay(Math.ceil(wait));wait=due-now();}
+      while(true){
+        signal?.throwIfAborted();
+        const wait=Math.max(nextGlobal,floodUntil,chat===null?0:(nextChat.get(chat)??0))-now();
+        if(wait<=0)break;
+        if(signal)await abortableDelay(Math.ceil(wait),undefined,{signal});else await delay(Math.ceil(wait));
+      }
       const started=now();
       nextGlobal=started+globalInterval; // 20 outgoing API calls/s maximum, not including long polling
       if(chat!==null){
@@ -40,11 +45,11 @@ export function telegram(token,{fetcher=fetch,now=()=>performance.now(),delay=sl
         if(nextChat.size>=1000)for(const [key,until] of nextChat)if(until<=started)nextChat.delete(key);
         nextChat.set(chat,started+chatInterval);
       }
-      try{return await request(method,body);}
+      try{return await request(method,body,signal?AbortSignal.any([signal,AbortSignal.timeout(65000)]):undefined);}
       catch(e){
         // Explicitly rejected forwards did not create a post. Keep a slower probe
         // pace, but don't impose the full message interval on empty ID ranges.
-        if(chat!==null&&method==='forwardMessage'&&isMissingForward(e))nextChat.set(chat,started+missingInterval);
+        if(chat!==null&&method==='forwardMessage'&&isMissingForward(e)&&nextChat.get(chat)===started+chatInterval)nextChat.set(chat,started+missingInterval);
         if(e.code!==429)throw e;
         const retry=Number(e.retryAfter);
         floodUntil=Math.max(floodUntil,now()+((Number.isFinite(retry)&&retry>0?retry:5)+1)*1000);
@@ -53,9 +58,9 @@ export function telegram(token,{fetcher=fetch,now=()=>performance.now(),delay=sl
       }
     }
   }
-  function call(method,body={}) {
-    if(method==='getUpdates')return request(method,body,AbortSignal.timeout(70000));
-    const task=tail.then(()=>outgoing(method,body));tail=task.catch(()=>{});return task;
+  function call(method,body={},signal) {
+    if(method==='getUpdates')return request(method,body,signal?AbortSignal.any([signal,AbortSignal.timeout(70000)]):AbortSignal.timeout(70000));
+    const task=tail.then(()=>outgoing(method,body,signal));tail=task.catch(()=>{});return task;
   }
   return {call,async download(id){
     const f=await call('getFile',{file_id:id});

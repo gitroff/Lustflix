@@ -62,11 +62,11 @@ export function indexPanel(job,unpaired=0){
   keys.push([btn('🔄 Refresh','admin:status'),btn('‹ Admin','admin:home')]);
   return {text:text+'\n\n<i>Refresh for the latest status.</i>',keys};
 }
-export function adminPanel({videos,users,sources,dump,backup,state,hideLinks=true}){
+export function adminPanel({videos,users,sources,dump,backup,state,hideLinks=true,delivery={}}){
   return {text:[title('⚙️ LUSTFLIX  ·  ADMIN'),
     '📚 Videos: <b>'+number(videos)+'</b>\n👥 Users: <b>'+number(users)+'</b>\n📁 Archives: <b>'+number(sources)+'</b>',
-    '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')+'\n🔗 VideoNext links: <b>'+(hideLinks?'Hidden':'Visible')+'</b>'].join('\n\n'),
-    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
+    '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')+'\n🔗 VideoNext links: <b>'+(hideLinks?'Hidden':'Visible')+'</b>\n🤖 Delivery: <b>'+(delivery.username?'@'+html(delivery.username)+' · '+html(delivery.state):'Not configured')+'</b>'].join('\n\n'),
+    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🤖 Delivery bot','admin:delivery')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
 }
 export function channelsPanel(sources,dump,backup){
   const names=sources.slice(0,15).map((s,i)=>'• '+html(clip(s.title,100))+'  <code>'+html(s.chat)+'</code>');
@@ -77,3 +77,12 @@ export function channelsPanel(sources,dump,backup){
     keys:[[btn('➕ Add archive','admin:source')],[btn('📥 Set dump','admin:dump'),btn('💾 Set backup','admin:backupchannel')],[btn('‹ Admin','admin:home')]]};
 }
 export const cancelKeys=(admin=false)=>[[btn('✖ Cancel',admin?'admin:home':'home')]];
+
+export function deliveryPanel({username,state}={}){
+  return {text:[title('🤖 LUSTFLIX  ·  DELIVERY BOT'),
+    username?'<b>@'+html(username)+'</b>\nStatus: <b>'+html(state??'stopped')+'</b>':'⚪ No delivery bot configured',
+    'Public users browse and receive files here. The main bot remains owner-only.'].join('\n\n'),
+    keys:[[btn(username?'🔄 Replace bot':'➕ Add bot','admin:deliveryset')],
+      ...(username?[[btn('🛑 Disconnect','admin:deliveryremove')]]:[]),
+      [btn('🔄 Refresh','admin:delivery'),btn('‹ Admin','admin:home')]]};
+}
