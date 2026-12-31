@@ -1,5 +1,5 @@
 import { openDb } from './db.js';
-import { telegram,sleep } from './telegram.js';
+import { telegram,sleep,isMissingForward } from './telegram.js';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { mkdir,readFile,writeFile,rename,rm,stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -56,12 +56,16 @@ function startWorker(id){
   activeId=id;
   d.run("UPDATE jobs SET state='running',reason='' WHERE id=?",id);
   worker=(async()=>{
+    let cached=0;
     while(!shutdown){
       const j=d.get('SELECT * FROM jobs WHERE id=?',id);
       if(j.state!=='running')break;
       if(j.next>j.last){d.run("UPDATE jobs SET state='complete' WHERE id=?",id);break;}
       let result;
-      if(d.get('SELECT 1 FROM posts WHERE chat=? AND mid=?',j.chat,j.next))result='duplicates';
+      if(d.get('SELECT 1 FROM posts WHERE chat=? AND mid=?',j.chat,j.next)){
+        result='duplicates';
+        if(++cached%100===0)await new Promise(resolve=>setImmediate(resolve));
+      }
       else try{
         const dump=d.setting('dump');if(!dump||dump===j.chat)throw Error('Configure a separate dump channel.');
         const forwarded=await call('forwardMessage',{chat_id:dump,from_chat_id:j.chat,message_id:j.next,disable_notification:true});
@@ -69,15 +73,16 @@ function startWorker(id){
           result=d.ingest(j.chat,j.next,forwarded);
           advance(j,result);
         });
-        await sleep(1150);continue;
+        // Telegram rate limiter schedules the next attempt by dispatch time.
+        continue;
       }catch(e){
-        if(e.code===400&&/message to forward not found|message_id_invalid|message is not found|message can't be forwarded/i.test(e.message))result='skipped';
+        if(isMissingForward(e))result='skipped';
         else{
           d.run("UPDATE jobs SET state='paused',errors=errors+1,reason=? WHERE id=?",trim(e.message,200),id);break;
         }
       }
       d.transaction(()=>advance(j,result));
-      if(result==='skipped')await sleep(250);
+      // Missing forwards are paced by the shared Telegram limiter.
     }
   })().catch(e=>{d.run("UPDATE jobs SET state='paused',errors=errors+1,reason=? WHERE id=?",trim(e.message,200),id);}).finally(()=>{worker=null;activeId=null;});
   return true;
@@ -261,6 +266,6 @@ while(!shutdown){
       try{await handle(u);}catch(e){console.error('Update failed:',e.message);const c=u.message?.chat?.id??u.callback_query?.message?.chat?.id;if(c&&isOwner(c))await send(c,'⚠ '+trim(e.message,250)).catch(()=>{});}
       offset=u.update_id+1;d.set('offset',offset);
     }
-  }catch(e){console.error('Polling:',e.message);await sleep(2000);}
+  }catch(e){console.error('Polling:',e.message);await sleep(e.code===429?Math.max(2000,(Number(e.retryAfter)||5)*1000+1000):2000);}
 }
 await worker;await backupTask;d.db.close();
