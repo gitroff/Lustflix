@@ -45,3 +45,7 @@ The indexer uses one forwardMessage request at a time. Message-creating and edit
 ### Telegram interface
 
 The home screen shows the catalog count and browsing shortcuts. Catalog cards display formatted metadata, progress, and boundary-aware navigation; random selection from an open card updates that card. The owner-only Admin panel provides manual status refresh, state-aware index controls, backup, and interactive archive/dump/backup channel configuration. Text panels edit in place where Telegram supports it. Home from a photo card opens a text message; catalog and indexing do not use periodic Telegram edits.
+
+### Caption link filter
+
+Admin → **Hide VideoNext links** toggles removal of visible `http(s)://videonext.in/s/...` share URLs from catalog cards and delivered videos (ON by default). The setting is stored in SQLite and included in backups. Source captions and indexing/search data stay unchanged. When enabled, delivery uses the cleaned indexed text as a replacement caption in the existing copyMessage request, so original rich-text caption entities are not retained. When disabled, delivery preserves the original source caption. Previously sent messages are not retroactively edited.

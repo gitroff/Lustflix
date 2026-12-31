@@ -1,3 +1,4 @@
+import { filterCaption } from './captions.js';
 export function clip(value,max=200){
   const raw=String(value??'');
   if(raw.length<=max)return raw;
@@ -29,13 +30,13 @@ export function homePanel(count,owner=false){
   if(owner)keys.push([btn('⚙️ Admin panel','admin:home')]);
   return {text:title('🎬 LUSTFLIX')+'\n\n📚 <b>'+number(count)+'</b> videos available\n\nBrowse the catalog or search for a title.',keys};
 }
-export function catalogPanel({row,total,position},query=''){
+export function catalogPanel({row,total,position},query='',hideLinks=true){
   const p=progress(position,total,10);
   const caption=[title('🎬 LUSTFLIX  ·  '+(query?'SEARCH':'CATALOG')),
-    '<b>'+html(clip(row.title,650))+'</b>',
+    '<b>'+html(clip(filterCaption(row.title,hideLinks)||'Video',650))+'</b>',
     '⏱ <b>Duration:</b> '+duration(row.duration)+'\n📦 <b>Size:</b> '+size(row.size),
     '<code>'+p.bar+'</code>  <b>'+number(position)+' / '+number(total)+'</b>',
-    query?'🔎 '+html(clip(query,90)):''].filter(Boolean).join('\n\n');
+    query?'🔎 '+html(clip(filterCaption(query,hideLinks),90)):''].filter(Boolean).join('\n\n');
   return {caption,keys:[
     [btn('▶️ Get video','get:'+row.id)],
     [position>1?btn('‹ Previous','nav:prev:'+row.id):btn('· Start','noop'),btn(number(position)+' / '+number(total),'noop'),position<total?btn('Next ›','nav:next:'+row.id):btn('End ·','noop')],
@@ -61,11 +62,11 @@ export function indexPanel(job,unpaired=0){
   keys.push([btn('🔄 Refresh','admin:status'),btn('‹ Admin','admin:home')]);
   return {text:text+'\n\n<i>Refresh for the latest status.</i>',keys};
 }
-export function adminPanel({videos,users,sources,dump,backup,state}){
+export function adminPanel({videos,users,sources,dump,backup,state,hideLinks=true}){
   return {text:[title('⚙️ LUSTFLIX  ·  ADMIN'),
     '📚 Videos: <b>'+number(videos)+'</b>\n👥 Users: <b>'+number(users)+'</b>\n📁 Archives: <b>'+number(sources)+'</b>',
-    '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')].join('\n\n'),
-    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
+    '📡 Indexer: <b>'+(stateLabel[state]??'⚪ Idle')+'</b>\n📥 Dump: '+(dump?'✅ Configured':'⚠️ Not set')+'\n💾 Backup: '+(backup?'✅ Configured':'⚠️ Not set')+'\n🔗 VideoNext links: <b>'+(hideLinks?'Hidden':'Visible')+'</b>'].join('\n\n'),
+    keys:[[btn('📡 Indexer','admin:status'),btn('📥 New index','admin:index')],[btn('📁 Channels','admin:channels'),btn('💾 Backup now','admin:backup')],[btn('🔗 Hide VideoNext links: '+(hideLinks?'ON':'OFF'),'admin:togglelinks')],[btn('🔄 Refresh','admin:home'),btn('🏠 Home','home')]]};
 }
 export function channelsPanel(sources,dump,backup){
   const names=sources.slice(0,15).map((s,i)=>'• '+html(clip(s.title,100))+'  <code>'+html(s.chat)+'</code>');

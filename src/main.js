@@ -1,4 +1,5 @@
 import { openDb } from './db.js';
+import { deliveryPayload,filterCaption } from './captions.js';
 import { btn,html,clip,number,title,homePanel,catalogPanel,indexPanel,adminPanel,channelsPanel,cancelKeys } from './ui.js';
 import { telegram,sleep,isMissingForward } from './telegram.js';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
@@ -42,7 +43,8 @@ const latestJob=()=>d.get('SELECT * FROM jobs ORDER BY id DESC LIMIT 1');
 const countVideos=()=>d.get('SELECT COUNT(*) n FROM videos').n;
 const home=user=>homePanel(countVideos(),isOwner(user));
 const status=()=>indexPanel(latestJob(),d.get('SELECT count(*) n FROM posts p WHERE NOT EXISTS(SELECT 1 FROM videos v WHERE v.chat=p.chat AND (v.video_mid=p.mid OR v.photo_mid=p.mid))').n);
-const adminView=()=>adminPanel({videos:countVideos(),users:d.get('SELECT COUNT(*) n FROM users').n,sources:d.get('SELECT COUNT(*) n FROM sources').n,dump:d.setting('dump'),backup:d.setting('backup'),state:latestJob()?.state});
+const hideLinks=()=>d.setting('hide_videonext_links')!=='off';
+const adminView=()=>adminPanel({videos:countVideos(),users:d.get('SELECT COUNT(*) n FROM users').n,sources:d.get('SELECT COUNT(*) n FROM sources').n,dump:d.setting('dump'),backup:d.setting('backup'),state:latestJob()?.state,hideLinks:hideLinks()});
 const channelView=()=>channelsPanel(d.all('SELECT * FROM sources ORDER BY title'),d.setting('dump'),d.setting('backup'));
 async function panel(chat,view,messageId=null){
   const body={chat_id:chat,text:view.text,parse_mode:'HTML',reply_markup:{inline_keyboard:view.keys??[]}};
@@ -137,11 +139,11 @@ async function backup(){
 async function show(chat,user,direction='first',query='',anchor=0,messageId=null){
   const result=d.browse(query,anchor,direction);
   if(!result.row){
-    if(!messageId)await panel(chat,{text:title('🔍 LUSTFLIX')+'\n\nNo matching videos'+(query?' for <b>'+html(clip(query,100))+'</b>':'')+'.',keys:[[btn('🔍 Search again','search'),btn('🏠 Home','home')]]});
+    if(!messageId)await panel(chat,{text:title('🔍 LUSTFLIX')+'\n\nNo matching videos'+(query?' for <b>'+html(clip(filterCaption(query,hideLinks()),100))+'</b>':'')+'.',keys:[[btn('🔍 Search again','search'),btn('🏠 Home','home')]]});
     return;
   }
   const {row}=result;
-  const {caption,keys}=catalogPanel(result,query);
+  const {caption,keys}=catalogPanel(result,query,hideLinks());
   const markup={inline_keyboard:keys};
   const media={type:'photo',media:row.photo_file,caption,parse_mode:'HTML'};
   if(messageId){
@@ -244,7 +246,7 @@ async function handleCallback(q){
   }
   if(data.startsWith('get:')){
     const v=d.get('SELECT * FROM videos WHERE id=?',Number(data.split(':')[1]));
-    if(v)return call('copyMessage',{chat_id:chat,from_chat_id:v.chat,message_id:v.video_mid});
+    if(v)return call('copyMessage',deliveryPayload(chat,v,hideLinks()));
     return send(chat,'Video unavailable.');
   }
   if(!isOwner(user))return;
@@ -254,6 +256,7 @@ async function handleCallback(q){
     newJob(o.chat,first,o.mid);sessions.delete('index:'+user);return panel(chat,status(),textMid);
   }
   if(data==='admin:home'){pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
+  if(data==='admin:togglelinks'){d.set('hide_videonext_links',hideLinks()?'off':'on');return panel(chat,adminView(),textMid);}
   if(data==='admin:channels'){pending.delete(user);return panel(chat,channelView(),textMid);}
   if(['admin:source','admin:dump','admin:backupchannel'].includes(data)){
     const kind={'admin:source':'source','admin:dump':'dump','admin:backupchannel':'backup'}[data];
