@@ -8,21 +8,51 @@ import {sealToken,openToken} from './secrets.js';
 import {accessStore, membershipGate, verificationLink} from './access.js';
 export const validToken=t=>/^\d{5,20}:[A-Za-z0-9_-]{20,100}$/.test(t);
 const commands=[{command:'start',description:'Open catalog'},{command:'browse',description:'Browse videos'},{command:'latest',description:'Latest videos'},{command:'search',description:'Search by title'},{command:'random',description:'Random video'},{command:'help',description:'How to browse'}];
-export async function prepareDelivery({token,mainId,d,chatSchedule,clientFactory=telegram}){
+export function requiredDeliveryChannels(d){
+  const channels=new Map();
+  const add=(chat,title,role,needsPost=false)=>{
+    const key=chat===null?'__missing_dump__':String(chat);
+    const row=channels.get(key)??{chat:chat===null?null:String(chat),title,roles:[],needsPost:false};
+    if(!row.roles.includes(role))row.roles.push(role);
+    row.needsPost||=needsPost;
+    channels.set(key,row);
+  };
+  const dump=d.setting('dump')??null;
+  add(dump,d.setting('dump_title')||'Dump channel','Dump',true);
+  for(const row of d.all('SELECT chat,title FROM sources ORDER BY title'))add(row.chat,row.title,'Archive');
+  for(const row of d.all('SELECT chat,title FROM force_channels ORDER BY title'))add(row.chat,row.title,'Required subscription');
+  return [...channels.values()];
+}
+export async function inspectDelivery({token,mainId,d,chatSchedule,clientFactory=telegram}){
   if(!validToken(token))throw Error('Invalid bot token format. Send a token from BotFather.');
   const api=clientFactory(token,{chatSchedule});
   let me;
   try{me=await api.call('getMe');}catch{throw Error('Could not verify the delivery token. Check it in BotFather.');}
   if(!me?.is_bot||!me.username||String(me.id)===String(mainId))throw Error('Choose a different Telegram bot from the main bot.');
-  const dump=d.setting('dump');
-  if(!dump)throw Error('Configure the dump channel before adding the delivery bot.');
-  const sources=d.all('SELECT chat FROM sources');
-  for(const chat of new Set([dump,...sources.map(s=>s.chat),...d.all('SELECT chat FROM force_channels').map(s=>s.chat)])){
-    let member;
-    try{member=await api.call('getChatMember',{chat_id:chat,user_id:me.id});}catch{}
-    if(!member||!['administrator','creator'].includes(member.status)||(chat===dump&&member.status==='administrator'&&!member.can_post_messages))
-      throw Error('Add @'+me.username+' as admin in archive, dump and required subscription channels (post permission in dump). Missing: '+chat);
+  const channels=[];
+  // Inspect every channel even if one fails. This is read-only: no webhook,
+  // commands, polling or database registration is changed by a test.
+  for(const row of requiredDeliveryChannels(d)){
+    let status='unknown';
+    if(!row.chat)status='unconfigured';
+    else try{
+      const member=await api.call('getChatMember',{chat_id:row.chat,user_id:me.id});
+      if(!['administrator','creator'].includes(member?.status))status='not_admin';
+      else if(row.needsPost&&member.status==='administrator'&&member.can_post_messages!==true)status='no_post';
+      else status='pass';
+    }catch{status='unreachable';}
+    channels.push({...row,status});
   }
+  return {api,me,channels,ok:channels.every(c=>c.status==='pass')};
+}
+export async function prepareDelivery(opts){
+  const result=await inspectDelivery(opts);
+  if(!result.ok){
+    const missing=result.channels.find(c=>c.status!=='pass');
+    if(!missing.chat)throw Error('Configure the dump channel before adding the delivery bot.');
+    throw Error('Add @'+result.me.username+' as admin in archive, dump and required subscription channels (post permission in dump). Missing: '+missing.chat);
+  }
+  const {api,me}=result;
   try{
     await api.call('deleteWebhook',{drop_pending_updates:false});
     await api.call('setMyCommands',{commands});

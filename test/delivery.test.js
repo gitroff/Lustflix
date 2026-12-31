@@ -74,3 +74,44 @@ test('public bot ignores admin commands and callbacks; delivers from source with
  await bot.handle(cb('get:1'));const sent=calls.find(x=>x.m==='copyMessage');assert.equal(sent.p.from_chat_id,'-1001');assert.equal(sent.p.caption,'Example');
  await bot.stop();d.db.close();
 });
+
+test('required channels include all roles, deduplicate and exclude backup-only channel',async()=>{
+ const {requiredDeliveryChannels,inspectDelivery}=await import('../src/delivery.js');
+ const d=openDb(':memory:');
+ d.set('dump','-1009');d.set('dump_title','Private dump');d.set('backup','-1008');
+ d.run('INSERT INTO sources VALUES(?,?)','-1001','Archive A');
+ d.run('INSERT INTO sources VALUES(?,?)','-1002','Archive B');
+ d.run('INSERT INTO force_channels VALUES(?,?,?)','-1001','Archive A','https://t.me/a');
+ d.run('INSERT INTO force_channels VALUES(?,?,?)','-1003','Subscribe','https://t.me/b');
+ const rows=requiredDeliveryChannels(d);
+ assert.equal(rows.length,4);
+ assert.equal(rows.find(r=>r.chat==='-1009').needsPost,true);
+ assert.deepEqual(rows.find(r=>r.chat==='-1001').roles,['Archive','Required subscription']);
+ assert.ok(!rows.some(r=>r.chat==='-1008'));
+ const calls=[];
+ const factory=()=>({call:async(method,p)=>{
+   calls.push(method);
+   if(method==='getMe')return {id:5,is_bot:true,username:'test_bot'};
+   if(p.chat_id==='-1009')return {status:'administrator',can_post_messages:false};
+   if(p.chat_id==='-1001')return {status:'member'};
+   if(p.chat_id==='-1003')throw Error('unavailable');
+   return {status:'administrator'};
+ }});
+ const report=await inspectDelivery({token:tokenA,mainId:6,d,clientFactory:factory});
+ assert.equal(report.ok,false);
+ assert.deepEqual(report.channels.map(c=>c.status),['no_post','not_admin','pass','unreachable']);
+ assert.deepEqual(calls,['getMe','getChatMember','getChatMember','getChatMember','getChatMember']);
+ assert.equal(d.get('SELECT count(*) n FROM delivery_bots').n,0);
+ d.db.close();
+});
+test('permission test passes only after dump is configured and every channel passes',async()=>{
+ const {inspectDelivery,prepareDelivery}=await import('../src/delivery.js');
+ const d=openDb(':memory:');let posting=false;
+ const factory=()=>({call:async(method)=>method==='getMe'?{id:5,is_bot:true,username:'test_bot'}:method==='getChatMember'?{status:'administrator',can_post_messages:posting}:true});
+ const opts={token:tokenA,mainId:6,d,clientFactory:factory};
+ assert.equal((await inspectDelivery(opts)).channels[0].status,'unconfigured');
+ d.set('dump','-1009');posting=true;
+ assert.equal((await inspectDelivery(opts)).ok,true);
+ posting=false;await assert.rejects(prepareDelivery(opts),/Missing/);
+ d.db.close();
+});

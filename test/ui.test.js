@@ -41,3 +41,16 @@ test('channel settings escape names',()=>{
  assert.match(p.text,/&lt;archive&gt;/);
  assert.ok(p.keys.flat().some(b=>b.callback_data==='admin:backupchannel'));
 });
+
+test('delivery setup paginates all required channels and only offers activation after success',async()=>{
+ const {deliverySetupPanel}=await import('../src/ui.js');
+ const channels=Array.from({length:10},(_,i)=>({chat:String(-100-i),title:'Archive <'+i+'>',roles:['Archive'],needsPost:i===0,status:i===0?'no_post':'pass'}));
+ const first=deliverySetupPanel({id:'abc',channels,hasToken:true,tested:true});
+ assert.match(first.text,/Archive &lt;0&gt;/);assert.match(first.text,/Posting permission missing/);
+ assert.match(first.text,/Admin \+ Post messages/);
+ assert.ok(!first.keys.flat().some(b=>b.callback_data.startsWith('admin:da:')));
+ assert.ok(first.keys.flat().some(b=>b.callback_data==='admin:dt:abc'));
+ const second=deliverySetupPanel({id:'abc',channels:channels.map(c=>({...c,status:'pass'})),page:1,hasToken:true,tested:true,passed:true});
+ assert.match(second.text,/Archive &lt;9&gt;/);
+ assert.ok(second.keys.flat().some(b=>b.callback_data==='admin:da:abc'));
+});

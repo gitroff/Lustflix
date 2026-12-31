@@ -111,3 +111,29 @@ export function accessPanel({enabled,configured,hours,limit}){
     'Premium bypasses verification and daily quota. Required channels apply to all users.'].join('\n\n'),
     keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Set API URL','admin:shortener'),btn('⏱ Duration','admin:duration')],[btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
 }
+
+
+export function deliverySetupPanel({id,channels,username,hasToken=false,tested=false,passed=false,testing=false,error='',page=0,replace=false}){
+  const pageSize=8,totalPages=Math.max(1,Math.ceil(channels.length/pageSize));
+  page=Math.max(0,Math.min(totalPages-1,page));
+  const labels={pass:'✅ Passed',not_admin:'❌ Not an admin',no_post:'❌ Posting permission missing',unreachable:'⚠️ Cannot check',unconfigured:'❌ Not configured'};
+  const entries=channels.slice(page*pageSize,(page+1)*pageSize).map(c=>{
+    const state=labels[c.status]??'⚪ Not tested';
+    return state+' · <b>'+html(clip(c.title,100))+'</b>\n'+(c.chat?'<code>'+html(c.chat)+'</code> · ':'')+html(c.roles.join(' / '))+'\nRequires: Admin'+(c.needsPost?' + Post messages':'');
+  });
+  const count=channels.filter(c=>c.status==='pass').length;
+  const text=[title('🤖 '+(replace?'REPLACE':'ADD')+' DELIVERY BOT'),
+    username?'Bot: <b>@'+html(username)+'</b>':hasToken?'🔑 Token received':'🔑 Send the BotFather token in this private chat.',
+    '<b>Required channels ('+number(channels.length)+')</b>'+(tested?' · '+number(count)+' passed':'')+'\n'+(entries.join('\n\n')||'No channels configured.'),
+    totalPages>1?'Page '+(page+1)+' / '+totalPages:'',
+    error?'⚠️ '+html(clip(error,300)):'',
+    testing?'🧪 Checking channel permissions…':tested?(passed?'✅ All permissions verified. Tap Activate bot.':'Fix missing permissions and test again.'):'Add the bot as admin in every listed channel, then run the test.',
+    '<i>Backup access is not required for delivery, unless separately configured as a required subscription.</i>'].filter(Boolean).join('\n\n');
+  const keys=[];
+  if(totalPages>1)keys.push([page>0?btn('‹ Previous','admin:dp:'+id+':'+(page-1)):btn('· Start','noop'),btn((page+1)+' / '+totalPages,'noop'),page<totalPages-1?btn('Next ›','admin:dp:'+id+':'+(page+1)):btn('End ·','noop')]);
+  if(!testing)keys.push([btn(hasToken?'🧪 '+(tested?'Test again':'Test permissions'):'🧪 Test permissions','admin:dt:'+id)]);
+  if(passed)keys.push([btn('✅ Activate bot','admin:da:'+id)]);
+  if(hasToken&&!testing)keys.push([btn('🔑 Change token','admin:dk:'+id)]);
+  keys.push([btn('✖ Cancel','admin:dc:'+id)]);
+  return {text,keys,page};
+}

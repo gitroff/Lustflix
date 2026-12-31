@@ -1,7 +1,8 @@
 import { openDb } from './db.js';
-import { deliveryManager,validToken } from './delivery.js';
+import { deliveryManager,validToken,requiredDeliveryChannels,inspectDelivery } from './delivery.js';
+import {randomBytes} from 'node:crypto';
 import { accessStore } from './access.js';
-import { btn,html,clip,number,title,indexPanel,adminPanel,channelsPanel,cancelKeys,deliveryPanel,botPanel,forcePanel,usersPanel,userPanel,accessPanel } from './ui.js';
+import { btn,html,clip,number,title,indexPanel,adminPanel,channelsPanel,cancelKeys,deliveryPanel,botPanel,forcePanel,usersPanel,userPanel,accessPanel,deliverySetupPanel } from './ui.js';
 import { telegram,sleep,isMissingForward } from './telegram.js';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { mkdir,readFile,writeFile,rename,rm,stat } from 'node:fs/promises';
@@ -174,26 +175,67 @@ async function configure(kind,ref){
   }else{
     if(d.get('SELECT 1 FROM sources WHERE chat=?',String(c.id))||d.setting(kind==='dump'?'backup':'dump')===String(c.id))throw Error('Use separate channels for archive, dump and backup.');
     d.set(kind,c.id);
+    if(kind==='dump')d.set('dump_title',c.title??String(c.id));
   }
   return c.title??String(c.id);
+}
+let deliverySetup=null, setupTimer=null;
+function clearSetup(){
+  if(setupTimer)clearTimeout(setupTimer);
+  setupTimer=null;deliverySetup=null;
+  if(pending.get(owner)==='delivery_setup')pending.delete(owner);
+}
+function beginSetup(replaceId){
+  clearSetup();
+  const s={id:randomBytes(5).toString('hex'),replaceId,page:0,token:null,report:null,error:'',mid:null};
+  deliverySetup=s;pending.set(owner,'delivery_setup');
+  setupTimer=setTimeout(()=>{if(deliverySetup===s)clearSetup();},15*60000);setupTimer.unref();
+  return s;
+}
+const channelSignature=rows=>JSON.stringify(rows.map(c=>[c.chat,c.roles,c.needsPost]));
+async function setupView(chat,s,mid=s.mid){
+  const current=requiredDeliveryChannels(d);
+  if(s.report&&channelSignature(s.report.channels)!==channelSignature(current)){
+    s.report=null;s.error='Required channels changed. Run the test again.';
+  }
+  const channels=s.report?s.report.channels.map(r=>({...r,title:current.find(c=>c.chat===r.chat)?.title??r.title})):current;
+  const view=deliverySetupPanel({id:s.id,channels,username:s.report?.me.username,hasToken:!!s.token,tested:!!s.report,passed:!!s.report?.ok,testing:!!s.testing,error:s.error,page:s.page,replace:!!s.replaceId});
+  s.page=view.page;
+  try{
+    const msg=await panel(chat,view,mid);s.mid=msg?.message_id??mid;
+  }catch(e){
+    if(mid&&/message to edit not found|message can't be edited|message identifier is not specified/i.test(e.message)){
+      const msg=await panel(chat,view);s.mid=msg.message_id;
+    }else throw e;
+  }
+}
+async function startSetup(chat,replaceId,mid){
+  const dump=d.setting('dump');
+  if(dump&&!d.setting('dump_title')){
+    try{const c=await call('getChat',{chat_id:dump});if(c.title)d.set('dump_title',c.title);}catch{}
+  }
+  const s=beginSetup(replaceId);return setupView(chat,s,mid);
 }
 async function handleMessage(m){
   if(m.chat.type!=='private'||!m.from||!isOwner(m.from.id))return;
   const chat=chatId(m),user=String(m.from.id),admin=true;
   const text=m.text??'', [cmd,...args]=text.trim().split(/\s+/), arg=args.join(' ');
   // Never store or echo a token as a search, channel ID, or caption.
-  if((pending.get(user)==='delivery'||pending.get(user)?.startsWith('replace:'))&&text&&!cmd.startsWith('/')){
+  if(pending.get(user)==='delivery_setup'&&deliverySetup&&text&&!cmd.startsWith('/')){
+    const s=deliverySetup;
     await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
-    try{const action=pending.get(user);const bot=await delivery.activate(text.trim(),{replaceId:action.startsWith('replace:')?action.slice(8):null});pending.delete(user);
-      return panel(chat,{text:title('✅ DELIVERY BOT CONNECTED')+'\n\n@'+html(bot.username)+' is running.\nThe catalog is shared automatically.',keys:[[btn('‹ Delivery bots','admin:delivery')]]});
-    }catch(e){return panel(chat,{text:title('⚠️ DELIVERY SETUP')+'\n\n'+html(clip(String(e.message).replaceAll(text.trim(),'[token]'),300)),keys:[[btn('✖ Cancel','admin:home')]]});}
+    if(!validToken(text.trim())){
+      s.error='Invalid token format. Send a token from BotFather.';return setupView(chat,s);
+    }
+    s.token=text.trim();s.report=null;s.error='';pending.delete(user);
+    return setupView(chat,s);
   }
   if(validToken(text.trim())){
     await call('deleteMessage',{chat_id:chat,message_id:m.message_id}).catch(()=>{});
     return panel(chat,{text:'Open Admin → Delivery bot to add or replace a token.',keys:[[btn('🤖 Delivery bot','admin:delivery')]]});
   }
-  if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,adminView());}
-  if(cmd==='/delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.list()));}
+  if(cmd==='/start'||cmd==='/cancel'){clearSetup();pending.delete(user);return panel(chat,adminView());}
+  if(cmd==='/delivery'){clearSetup();pending.delete(user);return panel(chat,deliveryPanel(delivery.list()));}
   if(cmd==='/users'){pending.delete(user);return panel(chat,usersView());}
   if(cmd==='/user'&&/^\d{1,16}$/.test(arg)){pending.delete(user);return panel(chat,oneUser(arg));}
   if(cmd==='/access'){pending.delete(user);return panel(chat,accessView());}
@@ -270,8 +312,8 @@ async function handleCallback(q){
     const first=data==='idx:new'?coveredThrough(o.chat)+1:1;
     newJob(o.chat,first,o.mid);sessions.delete('index:'+user);return panel(chat,status(),textMid);
   }
-  if(data==='admin:home'){pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
-  if(data==='admin:delivery'){pending.delete(user);return panel(chat,deliveryPanel(delivery.list()),textMid);}
+  if(data==='admin:home'){clearSetup();pending.delete(user);sessions.delete('index:'+user);return panel(chat,adminView(),textMid);}
+  if(data==='admin:delivery'){clearSetup();pending.delete(user);return panel(chat,deliveryPanel(delivery.list()),textMid);}
   if(data.startsWith('admin:bot:')){
     const bot=delivery.list().find(b=>b.id===data.slice(10));if(!bot)throw Error('Delivery bot not found.');return panel(chat,botPanel(bot),textMid);
   }
@@ -279,8 +321,38 @@ async function handleCallback(q){
     if(data==='admin:deliveryset'&&delivery.list().length>=30)throw Error('Maximum 30 delivery bots.');
     const id=data.startsWith('admin:replace:')?data.slice(14):null;
     if(id&&!delivery.list().some(b=>b.id===id))throw Error('Delivery bot not found.');
-    pending.set(user,id?'replace:'+id:'delivery');
-    return panel(chat,inputPanel('🤖 DELIVERY BOT','Send the bot token from BotFather in this private chat. Add it as admin in every archive, dump and required subscription channel first. Existing bots stay active if verification fails.',true),textMid);
+    return startSetup(chat,id,textMid);
+  }
+  const setupAction=/^admin:(dp|dt|da|dk|dc):([a-f0-9]{10})(?::(\d+))?$/.exec(data);
+  if(setupAction){
+    const [,action,id,page]=setupAction,s=deliverySetup;
+    if(!s||s.id!==id)return panel(chat,{text:'Setup expired. Open /delivery and start again.',keys:[[btn('‹ Delivery bots','admin:delivery')]]},textMid);
+    if(action==='dc'){clearSetup();return panel(chat,deliveryPanel(delivery.list()),textMid);}
+    if(action==='dp'){s.page=Number(page)||0;return setupView(chat,s,textMid);}
+    if(action==='dk'){s.token=null;s.report=null;s.error='';pending.set(user,'delivery_setup');return setupView(chat,s,textMid);}
+    if(!s.token){s.error='Send the delivery bot token first.';pending.set(user,'delivery_setup');return setupView(chat,s,textMid);}
+    if(action==='dt'){
+      s.report=null;s.error='';s.testing=true;
+      await setupView(chat,s,textMid);
+      try{
+        const result=await inspectDelivery({token:s.token,mainId:me.id,d,chatSchedule});
+        if(deliverySetup!==s)return panel(chat,{text:'Setup expired. Open /delivery and start again.',keys:[[btn('‹ Delivery bots','admin:delivery')]]},textMid);
+        s.report={me:result.me,channels:result.channels,ok:result.ok};
+      }catch(e){s.error=String(e.message).replaceAll(s.token,'[token]');}
+      if(deliverySetup!==s)return;
+      s.testing=false;s.page=0;return setupView(chat,s,textMid);
+    }
+    if(action==='da'){
+      if(!s.report?.ok||channelSignature(s.report.channels)!==channelSignature(requiredDeliveryChannels(d))){
+        s.report=null;s.error='Run the permission test before activating.';return setupView(chat,s,textMid);
+      }
+      try{
+        // Activation repeats the permission checks, protecting against changes
+        // made after the test. Existing bot remains active on failure.
+        const bot=await delivery.activate(s.token,{replaceId:s.replaceId});
+        clearSetup();return panel(chat,{text:title('✅ DELIVERY BOT CONNECTED')+'\n\n@'+html(bot.username)+' is running.\nThe catalog is shared automatically.',keys:[[btn('‹ Delivery bots','admin:delivery')]]},textMid);
+      }catch(e){s.report=null;s.error=String(e.message).replaceAll(s.token,'[token]');return setupView(chat,s,textMid);}
+    }
   }
   if(data.startsWith('admin:remove:')){
     const id=data.slice(13);return panel(chat,{text:title('⚠️ DISCONNECT BOT')+'\n\nStop this public bot? Catalog and user access remain intact.',keys:[[btn('Disconnect','admin:delconfirm:'+id),btn('Cancel','admin:delivery')]]},textMid);
