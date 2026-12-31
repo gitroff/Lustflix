@@ -122,7 +122,10 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
   }
   function profile(user){
     const u=access.user(user),premium=access.premium(user);
-    return {text:title('👤 LUSTFLIX  ·  MY ACCESS')+'\n\nPlan: <b>'+(premium?'💎 Premium':'Free')+'</b>\nVerification: <b>'+(premium||!access.enabled()?'Not required':access.verified(user)?new Date(u.verified_until).toISOString().slice(0,16).replace('T',' ')+' UTC':'Required for delivery')+'</b>\nDaily limit: <b>'+(premium||!access.limit()?'Unlimited':access.limit())+'</b>',keys:[[btn('🏠 Home','home')]]};
+    const countMode=access.mode()==='count',balance=access.remaining(user);
+    const verification=premium||!access.enabled()?'Not required':countMode?balance.free+balance.earned>0?'Active · delivery credits':'Required for delivery':access.verified(user)?new Date(u.verified_until).toISOString().slice(0,16).replace('T',' ')+' UTC':'Required for delivery';
+    const credits=(!premium&&access.enabled()&&countMode)?'\nStarter deliveries remaining: <b>'+balance.free+'</b>\nVerified deliveries remaining: <b>'+balance.earned+'</b>':'';
+    return {text:title('👤 LUSTFLIX  ·  MY ACCESS')+'\n\nPlan: <b>'+(premium?'💎 Premium':'Free')+'</b>\nVerification: <b>'+verification+'</b>'+credits+'\nDaily limit: <b>'+(premium||!access.limit()?'Unlimited':access.limit())+'</b>',keys:[[btn('🏠 Home','home')]]};
   }
   async function getVideo(chat,user,id){
     const v=d.get('SELECT * FROM videos WHERE id=?',id);
@@ -134,7 +137,7 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
       try{
         const provider=access.nextProvider(user);
         const link=await verificationLink({d,access,user,bot:me.id,username:me.username,videoId:id,signal,shorten:shortener});
-        return panel(chat,{text:title('🔐 VERIFY ACCESS')+'\n\nProvider: <b>'+html(provider?.name??'Shortener')+'</b>\n\nOpen the verification link and return to this bot. Access lasts <b>'+access.hours()+' hours</b> and is shared with the other delivery bots.',keys:[[{text:'🔗 Verify access',url:link}],[btn('🏠 Home','home')]]});
+        return panel(chat,{text:title('🔐 VERIFY ACCESS')+'\n\nProvider: <b>'+html(provider?.name??'Shortener')+'</b>\n\nOpen the verification link and return to this bot. Unlock <b>'+(access.mode()==='count'?access.grant()+' deliveries':access.hours()+' hours of access')+'</b>, shared with all delivery bots.',keys:[[{text:'🔗 Verify access',url:link}],[btn('🏠 Home','home')]]});
       }catch{return panel(chat,{text:'⚠️ Verification is temporarily unavailable. Please try again later.',keys:[[btn('🔄 Try again','get:'+id)]]});}
     }
     try{return await call('copyMessage',deliveryPayload(chat,v,hide()));}
@@ -151,7 +154,7 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
       if(cmd==='/start'&&/^v_[A-Za-z0-9_-]{24}$/.test(args[0]??'')){
         const result=access.redeem(user,me.id,args[0].slice(2));pending.delete(user);
         if(!result)return panel(chat,{text:'⚠️ Verification link expired, already used, or belongs to another user/bot.',keys:[[btn('🏠 Home','home')]]});
-        return panel(chat,{text:title('✅ ACCESS VERIFIED')+'\n\nYour verification is active until '+new Date(result.until).toISOString().slice(0,16).replace('T',' ')+' UTC.',keys:[[btn('▶️ Get video','get:'+result.videoId)],[btn('🏠 Home','home')]]});
+        return panel(chat,{text:title('✅ ACCESS VERIFIED')+'\n\n'+(result.mode==='count'?'You unlocked <b>'+result.credits+' deliveries</b>. Verify again when they are used up.':'Your verification is active until '+new Date(result.until).toISOString().slice(0,16).replace('T',' ')+' UTC.'),keys:[[btn('▶️ Get video','get:'+result.videoId)],[btn('🏠 Home','home')]]});
       }
       if(cmd==='/profile')return panel(chat,profile(user));
       if(cmd==='/start'||cmd==='/cancel'){pending.delete(user);return panel(chat,home());}

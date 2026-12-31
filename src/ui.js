@@ -105,11 +105,11 @@ export function userPanel(u,usage=0){
       [btn('✖ Revoke premium','admin:ua:revoke:'+u.user_id),btn('🔄 Reset verification','admin:ua:reset:'+u.user_id)],
       [btn('‹ Users','admin:users')]]};
 }
-export function accessPanel({enabled,configured,hours,limit,providerCount=0}){
+export function accessPanel({enabled,configured,hours,limit,providerCount=0,mode='time',free=1,grant=10}){
   return {text:[title('💎 LUSTFLIX  ·  ACCESS'),
-    '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ '+number(providerCount)+' configured':'Not configured')+'\n⏱ Access duration: <b>'+hours+'h</b>\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
+    '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ '+number(providerCount)+' configured':'Not configured')+'\n'+(mode==='count'?'📦 Access: <b>'+grant+' deliveries / verification</b>\n🎁 Starter allowance: <b>'+free+'</b>':'⏱ Access duration: <b>'+hours+'h</b>')+'\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
     'Premium bypasses verification and daily quota. Required channels apply to all users.'].join('\n\n'),
-    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Shortener cycle ('+number(providerCount)+')','admin:shorteners')],[btn('⏱ Duration','admin:duration'),btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
+    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Shortener cycle ('+number(providerCount)+')','admin:shorteners')],[...(mode==='time'?[btn('⏱ Duration','admin:duration')]:[]),btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
 }
 
 
@@ -139,12 +139,17 @@ export function deliverySetupPanel({id,channels,username,hasToken=false,tested=f
 }
 
 
-export function shortenerListPanel(providers,hours){
+export function shortenerListPanel(providers,{hours=12,mode='time',free=1,grant=10}={}){
   const names=providers.map((p,i)=>(i+1)+'. '+html(clip(p.name,80)));
+  const countMode=mode==='count'&&providers.length>1;
+  const details=countMode?'📦 Verified access: <b>'+grant+' deliveries</b>\n🎁 One-time starter deliveries: <b>'+free+'</b>':'⏱ Access duration: <b>'+hours+' hours</b>';
+  const controls=providers.length>1?[[btn((!countMode?'✅ ':'')+'Timed','admin:vmode:time'),btn((countMode?'✅ ':'')+'Delivery count','admin:vmode:count')]]:[];
+  controls.push(countMode?[btn('🎁 Starter allowance','admin:starter'),btn('📦 Deliveries / verify','admin:grant')]:[btn('⏱ Set duration','admin:cycleduration')]);
   return {text:[title('🔗 LUSTFLIX  ·  SHORTENER CYCLE'),
-    'Access duration: <b>'+hours+' hours</b>\n'+(names.join('\n')||'No shorteners configured.'),
-    'After each successful verification, the user advances to the next website. The cycle repeats after the last one.'].join('\n\n'),
-    keys:[...providers.map((p,i)=>[btn((i+1)+'. '+clip(p.name,45),'admin:sp:'+p.id)]),[btn('➕ Add website','admin:shortenerbase'),btn('⚙️ Add custom','admin:shortener')],[btn('‹ Access','admin:access')]]};
+    'Access mode: <b>'+(countMode?'Delivery count':'Timed')+'</b>\n'+details,
+    names.join('\n')||'No shorteners configured.',
+    providers.length<2?'Add at least two shorteners to enable delivery-count access.':'After each successful verification, the user advances to the next website. The cycle repeats after the last one.'].join('\n\n'),
+    keys:[...controls,...providers.map((p,i)=>[btn((i+1)+'. '+clip(p.name,45),'admin:sp:'+p.id)]),[btn('➕ Add website','admin:shortenerbase'),btn('⚙️ Add custom','admin:shortener')],[btn('‹ Access','admin:access')]]};
 }
 export function shortenerProviderPanel(provider,index){
   return {text:title('🔗 SHORTENER SETTINGS')+'\n\nPosition: <b>'+index+'</b>\nWebsite: <b>'+html(provider.name)+'</b>\nAPI key: 🔒 Encrypted',

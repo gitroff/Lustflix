@@ -55,8 +55,8 @@ const channelView=()=>channelsPanel(d.all('SELECT * FROM sources ORDER BY title'
 const forceView=()=>forcePanel(d.all('SELECT * FROM force_channels ORDER BY title'));
 const usersView=()=>usersPanel(d.all('SELECT u.id,a.banned,a.premium_until FROM users u LEFT JOIN user_access a ON a.user_id=u.id ORDER BY u.seen DESC LIMIT 10'));
 const oneUser=id=>userPanel(access.user(id),d.get('SELECT count FROM delivery_usage WHERE user_id=? AND day=?',String(id),new Date().toISOString().slice(0,10))?.count??0);
-const accessView=()=>accessPanel({enabled:access.enabled(),configured:access.configured(),hours:access.hours(),limit:access.limit(),providerCount:access.providers().length});
-const shortenerView=()=>shortenerListPanel(access.providers(),access.hours());
+const accessView=()=>accessPanel({enabled:access.enabled(),configured:access.configured(),hours:access.hours(),limit:access.limit(),providerCount:access.providers().length,mode:access.mode(),free:access.free(),grant:access.grant()});
+const shortenerView=()=>shortenerListPanel(access.providers(),{hours:access.hours(),mode:access.mode(),free:access.free(),grant:access.grant()});
 const providerView=id=>{const list=access.providers(),index=list.findIndex(p=>p.id===Number(id));if(index<0)throw Error('Shortener not found.');return shortenerProviderPanel(list[index],index+1);};
 async function panel(chat,view,messageId=null){
   const body={chat_id:chat,text:view.text,parse_mode:'HTML',reply_markup:{inline_keyboard:view.keys??[]}};
@@ -260,12 +260,15 @@ async function handleMessage(m){
   if(cmd==='/access'){shortenerBase=null;shortenerReplaceId=null;pending.delete(user);return panel(chat,accessView());}
   if(cmd==='/forcesub'){pending.delete(user);return panel(chat,forceView());}
   const mode=pending.get(user);
-  if((mode==='duration'||mode==='limit'||mode?.startsWith('premium:')||mode==='userfind')&&text&&!cmd.startsWith('/')){
+  if((['duration','cycleduration','limit','grant','starter','userfind'].includes(mode)||mode?.startsWith('premium:'))&&text&&!cmd.startsWith('/')){
     const n=Number(text.trim());
     if(mode==='userfind'){if(!/^\d{1,16}$/.test(text.trim()))throw Error('Enter a Telegram user ID.');pending.delete(user);return panel(chat,oneUser(text.trim()));}
     if(mode.startsWith('premium:')){const id=mode.slice(8);access.setUser(id,'premium',n);pending.delete(user);return panel(chat,oneUser(id));}
-    if(!Number.isInteger(n)||n<(mode==='duration'?1:0)||n>(mode==='duration'?720:10000))throw Error('Invalid value.');
-    d.set(mode==='duration'?'verification_hours':'daily_limit',n);pending.delete(user);return panel(chat,accessView());
+    const settings={duration:['verification_hours',1,720],cycleduration:['verification_hours',1,720],limit:['daily_limit',0,10000],grant:['verification_grant',1,10000],starter:['verification_free',0,1000]};
+    const [key,min,max]=settings[mode];
+    if(!/^\d+$/.test(text.trim())||!Number.isInteger(n)||n<min||n>max)throw Error('Enter a whole number between '+min+' and '+max+'.');
+    if(['grant','starter'].includes(mode)&&!access.canCount())throw Error('Add at least two shorteners first.');
+    d.set(key,n);pending.delete(user);return panel(chat,['grant','starter','cycleduration'].includes(mode)?shortenerView():accessView());
   }
   if(mode==='forceadd'&&(!cmd.startsWith('/')||getOrigin(m))){
     const origin=getOrigin(m),[ref,join]=text.split('|').map(x=>x.trim());
@@ -390,6 +393,9 @@ async function handleCallback(q){
     d.set('verification_enabled',access.enabled()?'off':'on');return panel(chat,accessView(),textMid);
   }
   if(data==='admin:shorteners'){shortenerBase=null;shortenerReplaceId=null;pending.delete(user);return panel(chat,shortenerView(),textMid);}
+  if(/^admin:vmode:(time|count)$/.test(data)){
+    access.setMode(data.split(':')[2]);pending.delete(user);return panel(chat,shortenerView(),textMid);
+  }
   const providerAction=/^admin:(sp|stest|srbase|srtemplate|sremove|sconfirm):(\d+)$/.exec(data);
   if(providerAction){
     const [,action,idRaw]=providerAction,id=Number(idRaw);
@@ -399,7 +405,7 @@ async function handleCallback(q){
       let ok=false;try{await shortenUrl(access.template(id),'https://t.me/'+me.username+'?start=shortener_test');ok=true;}catch{}
       return panel(chat,{text:title('🧪 SHORTENER API TEST')+'\n\n'+(ok?'✅ Provider returned a valid shortened URL.':'❌ Could not create a shortened URL. Check the provider endpoint and API key.'),keys:[[btn('‹ Shortener','admin:sp:'+id)]]},textMid);
     }
-    if(action==='sremove')return panel(chat,{text:title('⚠️ REMOVE SHORTENER')+'\n\nRemove '+html(access.provider(id).name)+' from the rotation? Existing verified access will remain valid.',keys:[[btn('Remove','admin:sconfirm:'+id),btn('Cancel','admin:sp:'+id)]]},textMid);
+    if(action==='sremove')return panel(chat,{text:title('⚠️ REMOVE SHORTENER')+'\n\nRemove '+html(access.provider(id).name)+' from the rotation? Existing access is preserved; delivery-count mode falls back to timed access if fewer than two providers remain.',keys:[[btn('Remove','admin:sconfirm:'+id),btn('Cancel','admin:sp:'+id)]]},textMid);
     if(action==='sconfirm'){access.removeProvider(id);return panel(chat,shortenerView(),textMid);}
     shortenerBase=null;shortenerReplaceId=id;
     if(action==='srbase'){pending.set(user,'shortenerbase');return panel(chat,inputPanel('🔗 REPLACE SHORTENER · STEP 1/2','Send the new provider base URL or API endpoint.',true),textMid);}
@@ -411,10 +417,10 @@ async function handleCallback(q){
     return panel(chat,inputPanel('🔗 SHORTENER · STEP 1/2','Send the base URL from your provider. Example: <code>https://short.example</code>. If it supplies a specific API endpoint, send that URL instead. The bot will ask for your API key next.',true),textMid);
   }
   if(data==='admin:shortenertest')return panel(chat,shortenerView(),textMid);
-  if(['admin:shortener','admin:duration','admin:limit'].includes(data)){
+  if(['admin:shortener','admin:duration','admin:cycleduration','admin:limit','admin:grant','admin:starter'].includes(data)){
     if(data==='admin:shortener'&&access.providers().length>=30)throw Error('Maximum 30 shorteners.');
-    const mode=data.slice(6);shortenerBase=null;shortenerReplaceId=null;pending.set(user,mode);
-    const info={shortener:'Send a provider HTTPS API URL template, including <code>{url}</code> where the encoded Telegram deep link goes. Example: <code>https://short.example/api?api=KEY&amp;url={url}</code>. The template is encrypted and never displayed.',duration:'Enter access duration in hours (1–720).',limit:'Enter maximum free deliveries per UTC day (0 = unlimited).'};
+    const mode=data.slice(6);if(['grant','starter'].includes(mode)&&!access.canCount())throw Error('Add at least two shorteners first.');shortenerBase=null;shortenerReplaceId=null;pending.set(user,mode);
+    const info={shortener:'Send a provider HTTPS API URL template, including <code>{url}</code> where the encoded Telegram deep link goes. Example: <code>https://short.example/api?api=KEY&amp;url={url}</code>. The template is encrypted and never displayed.',duration:'Enter access duration in hours (1–720).',cycleduration:'Enter access duration in hours (1–720).',grant:'Enter deliveries unlocked per successful verification (1–10000). Existing credits remain unchanged.',starter:'Enter one-time free deliveries per user (0–1000). Previously used starter deliveries count towards this allowance.',limit:'Enter maximum free deliveries per UTC day (0 = unlimited).'};
     return panel(chat,inputPanel('💎 ACCESS SETTINGS',info[mode],true),textMid);
   }
   if(data==='admin:togglelinks'){d.set('hide_videonext_links',hideLinks()?'off':'on');return panel(chat,adminView(),textMid);}

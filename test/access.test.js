@@ -156,3 +156,78 @@ test('legacy database schema upgrades in place and rotation cursor survives reop
    d=openDb(path);a=accessStore(d,'master');assert.equal(a.nextProvider('42').id,second);assert.equal(a.hours(),12);d.db.close();
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('count mode gives one starter delivery then ten per rotating verification across bots',async()=>{
+ const d=openDb(':memory:'),a=accessStore(d,'master'),b=accessStore(d,'master'),now=Date.UTC(2027,0,1);
+ const ids=['one','two'].map(host=>a.setTemplate('https://'+host+'.example/api?api=key&url={url}'));
+ d.set('verification_enabled','on');a.setMode('count');
+ assert.equal(a.free(),1);assert.equal(a.grant(),10);
+ assert.deepEqual(a.remaining('42'),{free:1,earned:0});
+ const starter=a.reserve('42',now);assert.equal(starter.credit,'starter');
+ assert.equal(b.reserve('42',now).reason,'verify');
+ a.release('42',starter);assert.equal(b.reserve('42',now).credit,'starter');
+ assert.equal(a.reserve('42',now).reason,'verify');
+ let target,host;
+ const shorten=async(t,dest)=>{host=new URL(t).hostname;target=dest;return 'https://short.example/x';};
+ for(let i=0;i<3;i++){
+  const store=i%2?b:a,bot=String(i%2+1),t=now+i*30*86400000;
+  assert.equal(store.nextProvider('42').id,ids[i%2]);
+  await verificationLink({d,access:store,user:'42',bot,username:'sample_bot',videoId:1,shorten,now:t});
+  const code=new URL(target).searchParams.get('start').slice(2);
+  assert.equal(host,['one','two'][i%2]+'.example');
+  assert.deepEqual(store.redeem('42',bot,code,t),{mode:'count',credits:10,videoId:1});
+  assert.equal(store.redeem('42',bot,code,t),null);
+  const failed=b.reserve('42',t);assert.equal(a.remaining('42').earned,9);b.release('42',failed);
+  assert.equal(a.remaining('42').earned,10);
+  for(let j=0;j<10;j++)assert.equal((j%2?a:b).reserve('42',t+14*86400000).credit,'earned');
+  assert.equal(b.reserve('42',t+14*86400000).reason,'verify');
+ }
+ assert.deepEqual(b.remaining('99'),{free:1,earned:0});
+ assert.equal(b.nextProvider('99').id,ids[0]);d.db.close();
+});
+test('count settings are configurable, persist on reopen, and fall back to time with one provider',async()=>{
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const dir=mkdtempSync(join(tmpdir(),'lustflix-credits-')),path=join(dir,'db.sqlite'),now=Date.UTC(2027,0,1);
+ try{
+  let d=openDb(path),a=accessStore(d,'master');
+  a.setTemplate(template);assert.throws(()=>a.setMode('count'),/two shorteners/);
+  const second=a.setTemplate('https://two.example/api?api=k&url={url}');a.setMode('count');
+  d.set('verification_enabled','on');d.set('verification_free',2);d.set('verification_grant',3);
+  assert.ok(a.reserve('42',now).ok);assert.ok(a.reserve('42',now).ok);
+  let target;await verificationLink({d,access:a,user:'42',bot:'1',username:'sample_bot',videoId:1,now,shorten:async(_t,dest)=>{target=dest;return 'https://short.example/x';}});
+  const code=new URL(target).searchParams.get('start').slice(2);
+  assert.equal(a.redeem('42','1',code,now).credits,3);
+  assert.ok(a.reserve('42',now).ok);d.db.close();
+  d=openDb(path);a=accessStore(d,'master');assert.equal(a.mode(),'count');assert.deepEqual(a.remaining('42'),{free:0,earned:2});
+  d.set('verification_grant',9);assert.equal(a.remaining('42').earned,2);
+  a.removeProvider(second);assert.equal(a.mode(),'time');assert.equal(a.reserve('42',now).reason,'verify');
+  a.setTemplate('https://three.example/api?api=k&url={url}');assert.equal(a.mode(),'count');assert.equal(a.remaining('42').earned,2);
+  a.setMode('time');assert.equal(a.reserve('42',now).reason,'verify');
+  a.setMode('count');a.setUser('42','premium',7,now);assert.ok(a.reserve('42',now).premium);assert.equal(a.remaining('42').earned,2);
+  a.setUser('42','revoke');d.set('daily_limit',1);assert.equal(a.reserve('42',now).reason,'limit');assert.equal(a.remaining('42').earned,2);
+  a.setUser('42','reset');assert.deepEqual(a.remaining('42'),{free:0,earned:0});d.db.close();
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('count mode public delivery and verification UI reflect shared credits',async()=>{
+ const {deliveryService}=await import('../src/delivery.js');
+ const d=openDb(':memory:'),a=accessStore(d,'master');a.setTemplate(template);a.setTemplate('https://two.example/api?api=k&url={url}');a.setMode('count');d.set('verification_enabled','on');
+ d.ingest('-1001',1,{caption:'Sample',video:{file_id:'v',file_unique_id:'u',duration:1,file_size:1}});d.ingest('-1001',2,{caption:'Sample',photo:[{file_id:'p',file_unique_id:'pu'}]});
+ const calls=[];let target;
+ const api={call:async(m,p)=>{calls.push({m,p});return {};}};
+ const shortener=async(_t,dest)=>{target=dest;return 'https://short.example/x';};
+ const one=deliveryService({d,api,me:{id:1,username:'one_bot'},master:'master',shortener}),two=deliveryService({d,api,me:{id:2,username:'two_bot'},master:'master',shortener});
+ const cb={callback_query:{id:'q',from:{id:42},message:{chat:{id:42,type:'private'},message_id:10},data:'get:1'}};
+ await one.handle(cb);assert.equal(calls.filter(x=>x.m==='copyMessage').length,1);
+ await two.handle(cb);assert.ok(calls.some(x=>x.p.text?.includes('10 deliveries')));assert.ok(target);
+ const msg=text=>({message:{chat:{id:42,type:'private'},from:{id:42},text}});
+ await two.handle(msg('/start '+new URL(target).searchParams.get('start')));assert.ok(calls.some(x=>x.p.text?.includes('You unlocked <b>10 deliveries')));
+ await one.handle(cb);await two.handle(msg('/profile'));assert.ok(calls.some(x=>x.p.text?.includes('Verified deliveries remaining: <b>9</b>')));
+ await one.stop();await two.stop();d.db.close();
+});
+test('count mode is only offered by the admin panel with multiple providers',async()=>{
+ const {shortenerListPanel}=await import('../src/ui.js');const list=[{id:1,name:'one.example'},{id:2,name:'two.example'}];
+ const opts={hours:12,mode:'count',free:2,grant:15};
+ const view=shortenerListPanel(list,opts);assert.match(view.text,/15 deliveries/);assert.match(view.text,/starter deliveries: <b>2/);assert.ok(view.keys.flat().some(b=>b.callback_data==='admin:grant'));
+ const single=shortenerListPanel(list.slice(0,1),opts);assert.match(single.text,/12 hours/);assert.ok(!single.keys.flat().some(b=>b.callback_data==='admin:vmode:count'));
+});

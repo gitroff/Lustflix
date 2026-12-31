@@ -27,6 +27,24 @@ export function accessStore(d,master=''){
   const limit=()=>Math.max(0,Number(d.setting('daily_limit'))||0);
   const enabled=()=>d.setting('verification_enabled')==='on';
   const providers=()=>d.all('SELECT id,name FROM shortener_providers ORDER BY id');
+  const canCount=()=>providers().length>1;
+  const mode=()=>canCount()&&d.setting('verification_mode')==='count'?'count':'time';
+  const grant=()=>Math.max(1,Math.min(10000,Number(d.setting('verification_grant')??10)||10));
+  const free=()=>Math.max(0,Math.min(1000,Number(d.setting('verification_free')??1)||0));
+  const credits=id=>d.get('SELECT * FROM user_delivery_credits WHERE user_id=?',String(id))??{free_used:0,remaining:0,generation:0};
+  const remaining=id=>{const c=credits(id);return {free:Math.max(0,free()-c.free_used),earned:c.remaining};};
+  const ensureCredits=id=>d.run('INSERT OR IGNORE INTO user_delivery_credits(user_id) VALUES(?)',String(id));
+  function needsVerification(id,now=Date.now()){
+    if(!enabled()||premium(id,now))return false;
+    if(mode()==='time')return !verified(id,now);
+    const r=remaining(id);return r.free+r.earned<=0;
+  }
+  function setMode(next){
+    if(!['time','count'].includes(next))throw Error('Invalid access mode.');
+    if(next==='count'&&!canCount())throw Error('Add at least two shorteners to use delivery-count mode.');
+    if(d.setting('verification_mode')===next)return;
+    d.transaction(()=>{d.set('verification_mode',next);d.run('DELETE FROM verification_codes');});
+  }
   const configured=()=>providers().length>0;
   const provider=id=>d.get('SELECT id,name FROM shortener_providers WHERE id=?',Number(id));
   const sealed=id=>d.get('SELECT sealed_template FROM shortener_providers WHERE id=?',Number(id))?.sealed_template;
@@ -48,7 +66,9 @@ export function accessStore(d,master=''){
         return Number(replaceId);
       }
       if(providers().length>=30)throw Error('Maximum 30 shorteners.');
-      return Number(d.run('INSERT INTO shortener_providers(name,sealed_template) VALUES(?,?)',name,encrypted).lastInsertRowid);
+      const before=mode();const id=Number(d.run('INSERT INTO shortener_providers(name,sealed_template) VALUES(?,?)',name,encrypted).lastInsertRowid);
+      if(before!==mode())d.run('DELETE FROM verification_codes');
+      return id;
     });
   }
   function removeProvider(id){
@@ -56,7 +76,8 @@ export function accessStore(d,master=''){
       if(!provider(id))return false;
       if(enabled()&&providers().length===1)throw Error('Disable verification before removing the last shortener.');
       d.run('DELETE FROM verification_codes WHERE provider_id=?',Number(id));
-      d.run('DELETE FROM shortener_providers WHERE id=?',Number(id));
+      const before=mode();d.run('DELETE FROM shortener_providers WHERE id=?',Number(id));
+      if(before!==mode())d.run('DELETE FROM verification_codes');
       return true;
     });
   }
@@ -72,6 +93,7 @@ export function accessStore(d,master=''){
     }else if(action==='revoke')d.run('UPDATE user_access SET premium_until=0 WHERE user_id=?',String(id));
     else if(action==='reset'){
       d.run('UPDATE user_access SET verified_until=0 WHERE user_id=?',String(id));
+      d.run('UPDATE user_delivery_credits SET remaining=0,generation=generation+1 WHERE user_id=?',String(id));
       d.run('DELETE FROM verification_codes WHERE user_id=?',String(id));
     }else throw Error('Unknown action.');
   }
@@ -81,26 +103,50 @@ export function accessStore(d,master=''){
       const status=user(id);
       if(status.banned)return {ok:false,reason:'banned'};
       if(status.premium_until>now)return {ok:true,premium:true};
-      if(enabled()&&status.verified_until<=now)return {ok:false,reason:'verify'};
+      if(needsVerification(id,now))return {ok:false,reason:'verify'};
       const current=d.get('SELECT count FROM delivery_usage WHERE user_id=? AND day=?',id,day)?.count??0;
       if(limit()&&current>=limit())return {ok:false,reason:'limit'};
+      const reservation={ok:true,day};
+      if(enabled()&&mode()==='count'){
+        ensureCredits(id);const c=credits(id);
+        if(c.free_used<free()){
+          d.run('UPDATE user_delivery_credits SET free_used=free_used+1 WHERE user_id=?',id);
+          reservation.credit='starter';
+        }else if(c.remaining>0){
+          d.run('UPDATE user_delivery_credits SET remaining=remaining-1 WHERE user_id=?',id);
+          reservation.credit='earned';reservation.generation=c.generation;
+        }else return {ok:false,reason:'verify'};
+      }
       d.run('INSERT INTO delivery_usage VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1',id,day);
-      return {ok:true,day};
+      return reservation;
     });
   }
-  function release(id,reservation){if(reservation.day)d.run('UPDATE delivery_usage SET count=MAX(0,count-1) WHERE user_id=? AND day=?',String(id),reservation.day);}
+  function release(id,reservation){
+    if(!reservation.day)return;
+    id=String(id);d.transaction(()=>{
+      d.run('UPDATE delivery_usage SET count=MAX(0,count-1) WHERE user_id=? AND day=?',id,reservation.day);
+      if(reservation.credit==='starter')d.run('UPDATE user_delivery_credits SET free_used=MAX(0,free_used-1) WHERE user_id=?',id);
+      if(reservation.credit==='earned')d.run('UPDATE user_delivery_credits SET remaining=remaining+1 WHERE user_id=? AND generation=?',id,reservation.generation);
+    });
+  }
   function redeem(id,bot,code,now=Date.now()){
     return d.transaction(()=>{
       const row=d.get('SELECT * FROM verification_codes WHERE code=? AND user_id=? AND bot_id=? AND expires>? AND short_url IS NOT NULL',code,String(id),String(bot),now);
-      if(!row||user(id).banned||premium(id,now)||verified(id,now)||!enabled()||nextProvider(id)?.id!==row.provider_id)return null;
+      if(!row||user(id).banned||!needsVerification(id,now)||mode()!==row.access_mode||nextProvider(id)?.id!==row.provider_id)return null;
       d.run('DELETE FROM verification_codes WHERE user_id=?',String(id));
       d.run('INSERT INTO user_shortener_state VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET last_provider_id=excluded.last_provider_id',String(id),row.provider_id);
-      ensure(id);const until=now+hours()*3600*seconds;
+      ensure(id);
+      if(mode()==='count'){
+        ensureCredits(id);
+        d.run('UPDATE user_delivery_credits SET remaining=remaining+? WHERE user_id=?',grant(),String(id));
+        return {mode:'count',credits:grant(),videoId:row.video_id};
+      }
+      const until=now+hours()*3600*seconds;
       d.run('UPDATE user_access SET verified_until=MAX(verified_until,?) WHERE user_id=?',until,String(id));
-      return {until:user(id).verified_until,videoId:row.video_id};
+      return {mode:'time',until:user(id).verified_until,videoId:row.video_id};
     });
   }
-  return {user,premium,verified,hours,limit,enabled,configured,providers,provider,nextProvider,sealed,template,setTemplate,removeProvider,setUser,reserve,release,redeem};
+  return {user,premium,verified,hours,limit,enabled,configured,providers,provider,nextProvider,sealed,template,setTemplate,removeProvider,setUser,reserve,release,redeem,canCount,mode,grant,free,remaining,needsVerification,setMode};
 }
 
 function safeHttps(raw){
@@ -163,21 +209,21 @@ export async function shortenUrl(template,destination,fetcher=fetch,signal){
 }
 export async function verificationLink({d,access,user,bot,username,videoId,shorten=shortenUrl,now=Date.now(),signal}){
   user=String(user);bot=String(bot);
-  const provider=access.nextProvider(user);
+  const provider=access.nextProvider(user),mode=access.mode();
   if(!provider)throw Error('Verification is not configured.');
-  if(access.verified(user,now)||access.premium(user,now)||access.user(user).banned)throw Error('User no longer requires verification.');
+  if(!access.needsVerification(user,now)||access.user(user).banned)throw Error('User no longer requires verification.');
   const currentSecret=access.sealed(provider.id);
-  const existing=d.get('SELECT * FROM verification_codes WHERE user_id=? AND bot_id=? AND provider_id=? AND expires>? AND short_url IS NOT NULL ORDER BY expires DESC LIMIT 1',user,bot,provider.id,now);
+  const existing=d.get('SELECT * FROM verification_codes WHERE user_id=? AND bot_id=? AND provider_id=? AND access_mode=? AND expires>? AND short_url IS NOT NULL ORDER BY expires DESC LIMIT 1',user,bot,provider.id,mode,now);
   if(existing){d.run('UPDATE verification_codes SET video_id=? WHERE code=?',videoId,existing.code);return existing.short_url;}
   const code=randomBytes(18).toString('base64url');
   const destination='https://t.me/'+username+'?start=v_'+code;
   // A failed request does not skip or advance the user's current provider.
   const link=await shorten(access.template(provider.id),destination,undefined,signal);
   return d.transaction(()=>{
-    if(!access.enabled()||access.verified(user,now)||access.premium(user,now)||access.user(user).banned||access.nextProvider(user)?.id!==provider.id||access.sealed(provider.id)!==currentSecret)
+    if(!access.needsVerification(user,now)||access.user(user).banned||access.mode()!==mode||access.nextProvider(user)?.id!==provider.id||access.sealed(provider.id)!==currentSecret)
       throw Error('Verification state changed. Request the video again.');
     d.run('DELETE FROM verification_codes WHERE expires<=? OR (user_id=? AND bot_id=?)',now,user,bot);
-    d.run('INSERT INTO verification_codes(code,user_id,bot_id,expires,video_id,short_url,provider_id) VALUES(?,?,?,?,?,?,?)',code,user,bot,now+30*60000,videoId,link,provider.id);
+    d.run('INSERT INTO verification_codes(code,user_id,bot_id,expires,video_id,short_url,provider_id,access_mode) VALUES(?,?,?,?,?,?,?,?)',code,user,bot,now+30*60000,videoId,link,provider.id,mode);
     return link;
   });
 
