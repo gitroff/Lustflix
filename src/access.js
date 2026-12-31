@@ -9,15 +9,56 @@ export function accessStore(d,master=''){
   const ensure=id=>d.run('INSERT OR IGNORE INTO user_access(user_id) VALUES(?)',String(id));
   const premium=(id,now=Date.now())=>user(id).premium_until>now;
   const verified=(id,now=Date.now())=>user(id).verified_until>now;
-  const hours=()=>Math.max(1,Math.min(720,Number(d.setting('verification_hours'))||24));
+  // Migrate the single provider and default duration once. Existing access expiry
+  // timestamps remain intact; new verifications use the requested 12-hour cycle.
+  if(!d.setting('shortener_rotation_v1'))d.transaction(()=>{
+    const old=d.setting('shortener_template');
+    if(old){
+      let name='Existing shortener';
+      try{name=validateTemplate(openToken(old,master)).hostname;}catch{}
+      const id=Number(d.run('INSERT INTO shortener_providers(name,sealed_template) VALUES(?,?)',name,old).lastInsertRowid);
+      d.run('UPDATE verification_codes SET provider_id=? WHERE provider_id IS NULL',id);
+      d.run('DELETE FROM settings WHERE key=?','shortener_template');
+    }
+    d.set('verification_hours',12);
+    d.set('shortener_rotation_v1','1');
+  });
+  const hours=()=>Math.max(1,Math.min(720,Number(d.setting('verification_hours'))||12));
   const limit=()=>Math.max(0,Number(d.setting('daily_limit'))||0);
   const enabled=()=>d.setting('verification_enabled')==='on';
-  const configured=()=>Boolean(d.setting('shortener_template'));
-  const template=()=>openToken(d.setting('shortener_template'),master);
-  function setTemplate(raw){
-    validateTemplate(raw);
-    d.set('shortener_template',sealToken(raw,master));
-    d.run('DELETE FROM verification_codes');
+  const providers=()=>d.all('SELECT id,name FROM shortener_providers ORDER BY id');
+  const configured=()=>providers().length>0;
+  const provider=id=>d.get('SELECT id,name FROM shortener_providers WHERE id=?',Number(id));
+  const sealed=id=>d.get('SELECT sealed_template FROM shortener_providers WHERE id=?',Number(id))?.sealed_template;
+  const template=(id=providers()[0]?.id)=>{
+    const raw=sealed(id);if(!raw)throw Error('Shortener is not configured.');
+    return openToken(raw,master);
+  };
+  function nextProvider(id){
+    const last=d.get('SELECT last_provider_id FROM user_shortener_state WHERE user_id=?',String(id))?.last_provider_id??0;
+    return d.get('SELECT id,name FROM shortener_providers WHERE id>? ORDER BY id LIMIT 1',last)??providers()[0];
+  }
+  function setTemplate(raw,{replaceId=null}={}){
+    const name=validateTemplate(raw).hostname;
+    const encrypted=sealToken(raw,master);
+    return d.transaction(()=>{
+      if(replaceId!==null){
+        if(!d.run('UPDATE shortener_providers SET name=?,sealed_template=? WHERE id=?',name,encrypted,Number(replaceId)).changes)throw Error('Shortener not found.');
+        d.run('DELETE FROM verification_codes WHERE provider_id=?',Number(replaceId));
+        return Number(replaceId);
+      }
+      if(providers().length>=30)throw Error('Maximum 30 shorteners.');
+      return Number(d.run('INSERT INTO shortener_providers(name,sealed_template) VALUES(?,?)',name,encrypted).lastInsertRowid);
+    });
+  }
+  function removeProvider(id){
+    return d.transaction(()=>{
+      if(!provider(id))return false;
+      if(enabled()&&providers().length===1)throw Error('Disable verification before removing the last shortener.');
+      d.run('DELETE FROM verification_codes WHERE provider_id=?',Number(id));
+      d.run('DELETE FROM shortener_providers WHERE id=?',Number(id));
+      return true;
+    });
   }
   function setUser(id,action,days=0,now=Date.now()){
     if(!/^\d{1,16}$/.test(String(id)))throw Error('Invalid user ID.');
@@ -51,14 +92,15 @@ export function accessStore(d,master=''){
   function redeem(id,bot,code,now=Date.now()){
     return d.transaction(()=>{
       const row=d.get('SELECT * FROM verification_codes WHERE code=? AND user_id=? AND bot_id=? AND expires>? AND short_url IS NOT NULL',code,String(id),String(bot),now);
-      if(!row||user(id).banned||!enabled())return null;
+      if(!row||user(id).banned||premium(id,now)||verified(id,now)||!enabled()||nextProvider(id)?.id!==row.provider_id)return null;
       d.run('DELETE FROM verification_codes WHERE user_id=?',String(id));
+      d.run('INSERT INTO user_shortener_state VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET last_provider_id=excluded.last_provider_id',String(id),row.provider_id);
       ensure(id);const until=now+hours()*3600*seconds;
       d.run('UPDATE user_access SET verified_until=MAX(verified_until,?) WHERE user_id=?',until,String(id));
       return {until:user(id).verified_until,videoId:row.video_id};
     });
   }
-  return {user,premium,verified,hours,limit,enabled,configured,template,setTemplate,setUser,reserve,release,redeem};
+  return {user,premium,verified,hours,limit,enabled,configured,providers,provider,nextProvider,sealed,template,setTemplate,removeProvider,setUser,reserve,release,redeem};
 }
 
 function safeHttps(raw){
@@ -121,16 +163,24 @@ export async function shortenUrl(template,destination,fetcher=fetch,signal){
 }
 export async function verificationLink({d,access,user,bot,username,videoId,shorten=shortenUrl,now=Date.now(),signal}){
   user=String(user);bot=String(bot);
-  const existing=d.get('SELECT * FROM verification_codes WHERE user_id=? AND bot_id=? AND expires>? AND short_url IS NOT NULL ORDER BY expires DESC LIMIT 1',user,bot,now);
+  const provider=access.nextProvider(user);
+  if(!provider)throw Error('Verification is not configured.');
+  if(access.verified(user,now)||access.premium(user,now)||access.user(user).banned)throw Error('User no longer requires verification.');
+  const currentSecret=access.sealed(provider.id);
+  const existing=d.get('SELECT * FROM verification_codes WHERE user_id=? AND bot_id=? AND provider_id=? AND expires>? AND short_url IS NOT NULL ORDER BY expires DESC LIMIT 1',user,bot,provider.id,now);
   if(existing){d.run('UPDATE verification_codes SET video_id=? WHERE code=?',videoId,existing.code);return existing.short_url;}
-  if(!access.configured())throw Error('Verification is not configured.');
   const code=randomBytes(18).toString('base64url');
   const destination='https://t.me/'+username+'?start=v_'+code;
-  // Never log the template or generated provider request.
-  const link=await shorten(access.template(),destination,undefined,signal);
-  d.run('DELETE FROM verification_codes WHERE expires<=? OR (user_id=? AND bot_id=?)',now,user,bot);
-  d.run('INSERT INTO verification_codes VALUES(?,?,?,?,?,?)',code,user,bot,now+30*60000,videoId,link);
-  return link;
+  // A failed request does not skip or advance the user's current provider.
+  const link=await shorten(access.template(provider.id),destination,undefined,signal);
+  return d.transaction(()=>{
+    if(!access.enabled()||access.verified(user,now)||access.premium(user,now)||access.user(user).banned||access.nextProvider(user)?.id!==provider.id||access.sealed(provider.id)!==currentSecret)
+      throw Error('Verification state changed. Request the video again.');
+    d.run('DELETE FROM verification_codes WHERE expires<=? OR (user_id=? AND bot_id=?)',now,user,bot);
+    d.run('INSERT INTO verification_codes(code,user_id,bot_id,expires,video_id,short_url,provider_id) VALUES(?,?,?,?,?,?,?)',code,user,bot,now+30*60000,videoId,link,provider.id);
+    return link;
+  });
+
 }
 export function membershipGate(d,call,{ttl=30000,now=Date.now}={}){
   const cache=new Map();

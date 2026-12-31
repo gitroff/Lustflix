@@ -16,7 +16,7 @@ test('premium, bans, verification and daily quota are globally shared',()=>{
 });
 test('shortener template stays encrypted and codes are user-bound, bot-bound, timed and single-use',async()=>{
  const d=openDb(':memory:'),a=accessStore(d,'master'),b=accessStore(d,'master'),now=Date.UTC(2027,0,1);
- a.setTemplate(template);assert.ok(!d.setting('shortener_template').includes('secret'));
+ a.setTemplate(template);assert.ok(!d.get('SELECT sealed_template FROM shortener_providers').sealed_template.includes('secret'));
  d.set('verification_enabled','on');d.set('verification_hours',4);
  let captured,calls=0;
  const shorten=async(t,destination)=>{assert.equal(t,template);captured=destination;calls++;return 'https://short.example/x';};
@@ -86,4 +86,73 @@ test('base URL and separate API key generate compatible encoded template',async(
  });
  assert.throws(()=>buildShortenerTemplate('https://short.example',''));
  assert.throws(()=>buildShortenerTemplate('http://short.example','key'));
+});
+
+test('each user cycles A → B → C → A after 12-hour verified periods, across bots',async()=>{
+ const d=openDb(':memory:'),a=accessStore(d,'master'),b=accessStore(d,'master');
+ const ids=['one','two','three'].map(host=>a.setTemplate('https://'+host+'.example/api?api=key&url={url}'));
+ d.set('verification_enabled','on');
+ const t0=Date.UTC(2027,0,1),period=12*3600000;
+ assert.equal(a.hours(),12);
+ let target,host,calls=0;
+ const shorten=async(t,dest)=>{host=new URL(t).hostname;target=dest;calls++;return 'https://short.example/x';};
+ async function issue(user,bot,now,store=a){
+  return verificationLink({d,access:store,user,bot,username:'sample_bot',videoId:1,shorten,now});
+ }
+ for(let i=0;i<4;i++){
+  const now=t0+i*period, bot=String(i%2+1),store=i%2?b:a;
+  assert.equal(store.nextProvider('42').id,ids[i%3]);
+  await issue('42',bot,now,store);
+  const code=new URL(target).searchParams.get('start').slice(2);
+  assert.equal(host,['one','two','three'][i%3]+'.example');
+  assert.equal(store.redeem('42',bot,code,now).until,now+period);
+  assert.ok(a.reserve('42',now+period-1).ok);
+  assert.equal(b.reserve('42',now+period).reason,'verify');
+  assert.equal(store.redeem('42',bot,code,now),null);
+ }
+ assert.equal(a.nextProvider('99').id,ids[0]);assert.equal(calls,4);
+ d.db.close();
+});
+test('failed generation does not advance cycle; replacement retains ID and removal skips removed provider',async()=>{
+ const d=openDb(':memory:'),a=accessStore(d,'master'),now=Date.UTC(2027,0,1);
+ const aId=a.setTemplate('https://one.example/api?api=k&url={url}'),bId=a.setTemplate('https://two.example/api?api=k&url={url}');
+ d.set('verification_enabled','on');
+ const args={d,access:a,user:'42',bot:'5',username:'sample_bot',videoId:8,now};
+ await assert.rejects(verificationLink({...args,shorten:async()=>{throw Error('failed');}}));
+ assert.equal(a.nextProvider('42').id,aId);
+ assert.equal(a.setTemplate('https://new.example/api?api=k&url={url}',{replaceId:aId}),aId);
+ assert.deepEqual(a.providers().map(x=>x.id),[aId,bId]);
+ a.removeProvider(aId);assert.equal(a.nextProvider('42').id,bId);
+ assert.throws(()=>a.removeProvider(bId),/Disable verification/);
+ d.db.close();
+});
+test('old single shortener and outstanding verification code migrate into 12-hour cycle',async()=>{
+ const {sealToken}=await import('../src/secrets.js');
+ const d=openDb(':memory:');d.set('shortener_template',sealToken(template,'master'));d.set('verification_hours',24);d.set('verification_enabled','on');
+ const now=Date.UTC(2027,0,1);
+ d.run('INSERT INTO verification_codes(code,user_id,bot_id,expires,video_id,short_url) VALUES(?,?,?,?,?,?)','old-code','42','5',now+60000,9,'https://short.example/x');
+ const a=accessStore(d,'master');
+ assert.equal(a.hours(),12);assert.equal(a.providers().length,1);assert.equal(a.template(),template);
+ assert.equal(a.redeem('42','5','old-code',now).until,now+12*3600000);
+ assert.equal(d.setting('shortener_template'),undefined);d.db.close();
+});
+
+test('legacy database schema upgrades in place and rotation cursor survives reopen',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {sealToken}=await import('../src/secrets.js');
+ const dir=mkdtempSync(join(tmpdir(),'lustflix-rotation-')),path=join(dir,'old.sqlite');
+ try{
+   const old=new DatabaseSync(path);
+   old.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE verification_codes(code TEXT PRIMARY KEY,user_id TEXT NOT NULL,bot_id TEXT NOT NULL,expires INTEGER NOT NULL,video_id INTEGER NOT NULL,short_url TEXT);');
+   old.prepare('INSERT INTO settings VALUES(?,?)').run('shortener_template',sealToken(template,'master'));
+   old.prepare('INSERT INTO settings VALUES(?,?)').run('verification_enabled','on');old.close();
+   let d=openDb(path),a=accessStore(d,'master');const second=a.setTemplate('https://two.example/api?api=key&url={url}');
+   const now=Date.UTC(2027,0,1);let target;
+   await verificationLink({d,access:a,user:'42',bot:'1',username:'sample_bot',videoId:1,now,shorten:async(_t,dest)=>{target=dest;return 'https://short.example/x';}});
+   const code=new URL(target).searchParams.get('start').slice(2);assert.ok(a.redeem('42','1',code,now));d.db.close();
+   d=openDb(path);a=accessStore(d,'master');assert.equal(a.nextProvider('42').id,second);assert.equal(a.hours(),12);d.db.close();
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });

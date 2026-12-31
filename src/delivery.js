@@ -132,8 +132,9 @@ export function deliveryService({d,api,me,master='',logger=console,shortener}){
       if(reservation.reason==='banned')return panel(chat,{text:'🚫 Access restricted.'});
       if(reservation.reason==='limit')return panel(chat,{text:title('⏳ DAILY LIMIT')+'\n\nYour free delivery limit has been reached. It resets at 00:00 UTC.',keys:[[btn('👤 My access','profile')]]});
       try{
+        const provider=access.nextProvider(user);
         const link=await verificationLink({d,access,user,bot:me.id,username:me.username,videoId:id,signal,shorten:shortener});
-        return panel(chat,{text:title('🔐 VERIFY ACCESS')+'\n\nOpen the verification link and return to this bot. Access lasts <b>'+access.hours()+' hours</b> and is shared with the other delivery bots.',keys:[[{text:'🔗 Verify access',url:link}],[btn('🏠 Home','home')]]});
+        return panel(chat,{text:title('🔐 VERIFY ACCESS')+'\n\nProvider: <b>'+html(provider?.name??'Shortener')+'</b>\n\nOpen the verification link and return to this bot. Access lasts <b>'+access.hours()+' hours</b> and is shared with the other delivery bots.',keys:[[{text:'🔗 Verify access',url:link}],[btn('🏠 Home','home')]]});
       }catch{return panel(chat,{text:'⚠️ Verification is temporarily unavailable. Please try again later.',keys:[[btn('🔄 Try again','get:'+id)]]});}
     }
     try{return await call('copyMessage',deliveryPayload(chat,v,hide()));}

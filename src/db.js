@@ -41,10 +41,13 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS delivery_bots(bot_id TEXT PRIMARY KEY, username TEXT NOT NULL, sealed_token TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS user_access(user_id TEXT PRIMARY KEY, banned INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, verified_until INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS force_channels(chat TEXT PRIMARY KEY, title TEXT NOT NULL, join_url TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS verification_codes(code TEXT PRIMARY KEY, user_id TEXT NOT NULL, bot_id TEXT NOT NULL, expires INTEGER NOT NULL, video_id INTEGER NOT NULL, short_url TEXT);
+    CREATE TABLE IF NOT EXISTS verification_codes(code TEXT PRIMARY KEY, user_id TEXT NOT NULL, bot_id TEXT NOT NULL, expires INTEGER NOT NULL, video_id INTEGER NOT NULL, short_url TEXT, provider_id INTEGER);
     CREATE INDEX IF NOT EXISTS verification_user ON verification_codes(user_id,bot_id,expires);
+    CREATE TABLE IF NOT EXISTS shortener_providers(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sealed_template TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS user_shortener_state(user_id TEXT PRIMARY KEY, last_provider_id INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS delivery_usage(user_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day));
   `);
+  if(!db.prepare('PRAGMA table_info(verification_codes)').all().some(c=>c.name==='provider_id'))db.exec('ALTER TABLE verification_codes ADD COLUMN provider_id INTEGER');
   const run=(s,...a)=>db.prepare(s).run(...a);
   const get=(s,...a)=>db.prepare(s).get(...a);
   const all=(s,...a)=>db.prepare(s).all(...a);

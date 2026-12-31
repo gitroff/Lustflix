@@ -105,11 +105,11 @@ export function userPanel(u,usage=0){
       [btn('✖ Revoke premium','admin:ua:revoke:'+u.user_id),btn('🔄 Reset verification','admin:ua:reset:'+u.user_id)],
       [btn('‹ Users','admin:users')]]};
 }
-export function accessPanel({enabled,configured,hours,limit}){
+export function accessPanel({enabled,configured,hours,limit,providerCount=0}){
   return {text:[title('💎 LUSTFLIX  ·  ACCESS'),
-    '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ Configured':'Not configured')+'\n⏱ Access duration: <b>'+hours+'h</b>\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
+    '🔐 Verification: <b>'+(enabled?'ON':'OFF')+'</b>\n🔗 Shortener API: '+(configured?'✅ '+number(providerCount)+' configured':'Not configured')+'\n⏱ Access duration: <b>'+hours+'h</b>\n📦 Free daily deliveries: <b>'+(limit||'Unlimited')+'</b>',
     'Premium bypasses verification and daily quota. Required channels apply to all users.'].join('\n\n'),
-    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Set shortener','admin:shortenerbase'),btn('⚙️ Custom template','admin:shortener')],[btn('⏱ Duration','admin:duration'),btn('📦 Daily limit','admin:limit')],...(configured?[[btn('🧪 Test API','admin:shortenertest')]]:[]),[btn('‹ Admin','admin:home')]]};
+    keys:[[btn('🔐 Verification: '+(enabled?'ON':'OFF'),'admin:verifytoggle')],[btn('🔗 Shortener cycle ('+number(providerCount)+')','admin:shorteners')],[btn('⏱ Duration','admin:duration'),btn('📦 Daily limit','admin:limit')],[btn('‹ Admin','admin:home')]]};
 }
 
 
@@ -136,4 +136,17 @@ export function deliverySetupPanel({id,channels,username,hasToken=false,tested=f
   if(hasToken&&!testing)keys.push([btn('🔑 Change token','admin:dk:'+id)]);
   keys.push([btn('✖ Cancel','admin:dc:'+id)]);
   return {text,keys,page};
+}
+
+
+export function shortenerListPanel(providers,hours){
+  const names=providers.map((p,i)=>(i+1)+'. '+html(clip(p.name,80)));
+  return {text:[title('🔗 LUSTFLIX  ·  SHORTENER CYCLE'),
+    'Access duration: <b>'+hours+' hours</b>\n'+(names.join('\n')||'No shorteners configured.'),
+    'After each successful verification, the user advances to the next website. The cycle repeats after the last one.'].join('\n\n'),
+    keys:[...providers.map((p,i)=>[btn((i+1)+'. '+clip(p.name,45),'admin:sp:'+p.id)]),[btn('➕ Add website','admin:shortenerbase'),btn('⚙️ Add custom','admin:shortener')],[btn('‹ Access','admin:access')]]};
+}
+export function shortenerProviderPanel(provider,index){
+  return {text:title('🔗 SHORTENER SETTINGS')+'\n\nPosition: <b>'+index+'</b>\nWebsite: <b>'+html(provider.name)+'</b>\nAPI key: 🔒 Encrypted',
+    keys:[[btn('🧪 Test API','admin:stest:'+provider.id)],[btn('🔄 Replace website/key','admin:srbase:'+provider.id)],[btn('⚙️ Replace template','admin:srtemplate:'+provider.id)],[btn('🗑 Remove','admin:sremove:'+provider.id)],[btn('‹ Shorteners','admin:shorteners')]]};
 }
